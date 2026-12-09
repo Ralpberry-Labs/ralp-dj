@@ -12,6 +12,7 @@
   <div class="lcd" id="mixState" role="status" aria-live="polite">Play a song in any tab.</div>
   <div class="top-actions">
     <button id="autoMix" class="pill led-btn" aria-pressed="true" title="Mix automatically when a song starts in another tab (Alt+Shift+A)"><i class="led"></i>AUTO</button>
+    <button id="together" class="pill led-btn" aria-pressed="true" title="A second song you start plays WITH the first one, beat-locked. Off: it mixes into the new song and pauses the old one."><i class="led"></i>TOGETHER</button>
     <button id="openFull" class="icon" title="Open the full console in a tab" aria-label="Open the full console in a tab">⤢</button>
     <button id="power" class="icon power" aria-pressed="true" title="Ralp DJ on/off. Off = every tab plays normally (Alt+Shift+P)" aria-label="Ralp DJ on">⏻</button>
   </div>
@@ -40,6 +41,7 @@
     <div class="mixbtns" id="mashCtl" hidden>
       <button id="mashKeepB" class="pill red">INTO NEW SONG</button>
       <button id="mashKeepA" class="pill">BACK</button>
+      <button id="lockBtn" class="pill lock" aria-pressed="true" title="Locked: same tempo, key and beat. Press to unlock and change them by hand; press again to lock back on.">🔒 LOCKED</button>
     </div>
     <button id="abortBtn" class="pill small" hidden>Cancel mix</button>
     <div class="group">
@@ -91,6 +93,16 @@
         <button class="pad red" id="buildPad" title="8-beat build-up with riser and rolls, then the drop">BUILD + DROP</button>
         <button class="pad" id="brakePad" title="Tape stop">BRAKE</button>
         <button class="pad" id="impactPad" title="Crash + boom">IMPACT</button>
+      </div>
+      <div class="glabel">DROPS <span class="hint">land on the next bar</span></div>
+      <div class="pads" id="dropPads">
+        <button class="pad red" data-pad="echoout" title="The beat echoes away, the track drops out, back on the one">ECHO OUT</button>
+        <button class="pad red" data-pad="backspin" title="Record thrown backwards, slows to a stop, back on the one">BACKSPIN</button>
+        <button class="pad red" data-pad="bassdrop" title="Bass killed for the last beat, slams back with a sub boom">BASS DROP</button>
+        <button class="pad red" data-pad="stutter" title="2-bar stutter: 1/8 → 1/16 → 1/32 chops, released on the drop">STUTTER</button>
+        <button class="pad red" data-pad="swell" title="2-bar reverb swell, then bone dry on the drop">SWELL</button>
+        <button class="pad red" data-pad="helix" title="One beat frozen and pitched up an octave into the drop">HELIX RISE</button>
+        <button class="pad red" data-pad="reverse" title="The last beat plays backwards into the one">REVERSE</button>
       </div>
     </div>
     <div class="fx-col">

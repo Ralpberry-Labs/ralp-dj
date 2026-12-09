@@ -76,6 +76,15 @@ class Slip {
     this.pattern = { period: Math.max(64, beatFrames / 2), depth: beatFrames * (depthBeats || 0.22) };
     this.kind = 'scratch'; this.on = true;
   }
+  // tape moves on a snapshot: backspin (fast backwards, slowing to a stop), reverse (backwards at speed 1),
+  // helix (a looped beat whose speed, and so pitch, climbs)
+  tape(frames, { vel, decayFrames, toVel, rampFrames, loop }) {
+    this.takeSnap(frames);
+    this.pos = vel < 0 ? this.snapLen - 2 : 0; this.vel = vel; this.loop = !!loop;
+    this.mult = decayFrames ? Math.pow(0.5, 1 / decayFrames) : 1;
+    this.add = rampFrames ? (toVel - vel) / rampFrames : 0; this.toVel = toVel != null ? toVel : vel;
+    this.kind = 'tape'; this.on = true;
+  }
   release() { this.on = false; this.pattern = null; }
   // records `n` frames of io (2 channels) and replaces them with the effect output while active
   process(io, n) {
@@ -92,6 +101,19 @@ class Slip {
         const g = p < fadeN ? p / fadeN : (p > L - fadeN ? (L - p) / fadeN : 1); // de-click the loop seam
         el = sL[p] * g; er = sR[p] * g;
         this.loopPos = p + 1 >= L ? 0 : p + 1;
+      } else if (this.kind === 'tape') {
+        const L = this.snapLen;
+        if (this.loop) { if (this.pos >= L - 2) this.pos -= L - 2; else if (this.pos < 0) this.pos += L - 2; }
+        const inside = this.pos >= 0 && this.pos <= L - 2;
+        if (inside) {
+          const i0 = Math.floor(this.pos), f = this.pos - i0;
+          const edge = this.loop ? Math.min(1, Math.min(this.pos, L - 2 - this.pos) / 96) : 1; // de-click the loop seam
+          const slow = Math.min(1, Math.abs(this.vel) * 4); // a stopping platter fades out
+          el = (sL[i0] * (1 - f) + sL[i0 + 1] * f) * edge * slow; er = (sR[i0] * (1 - f) + sR[i0 + 1] * f) * edge * slow;
+        } else { el = 0; er = 0; }
+        this.pos += this.vel;
+        this.vel *= this.mult;
+        if (this.add) { this.vel += this.add; if ((this.add > 0 && this.vel > this.toVel) || (this.add < 0 && this.vel < this.toVel)) { this.vel = this.toVel; this.add = 0; } }
       } else {
         if (this.on && this.pattern) {
           const P = this.pattern, x = (this.patT % P.period) / P.period; // 0..1 over half a beat
@@ -166,6 +188,9 @@ class RalpDeckProcessor extends AudioWorkletProcessor {
       else if (d.type === 'scratchStart') s.scratchStart(d.seconds || 3);
       else if (d.type === 'scratchMove') { if (s.on && s.kind === 'scratch') s.target = Math.max(1, Math.min(s.snapLen - 2, s.snapLen - 2 + d.offset * sampleRate)); }
       else if (d.type === 'scratchPattern') s.scratchPattern(d.beatSeconds * sampleRate, d.depth);
+      else if (d.type === 'spin') s.tape(Math.min(4, d.seconds || 3) * sampleRate, { vel: -(d.speed || 3), decayFrames: (d.halfLife || 0.18) * sampleRate });
+      else if (d.type === 'reverse') s.tape(d.seconds * sampleRate, { vel: -1 });
+      else if (d.type === 'helix') s.tape(d.seconds * sampleRate, { vel: 1, toVel: d.toRate || 2, rampFrames: (d.rampSec || 1) * sampleRate, loop: true });
       else if (d.type === 'slipOff') s.release();
       else if (d.type === 'vocal') this.vocal.set(d.mode);
     }

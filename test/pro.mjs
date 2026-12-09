@@ -38,7 +38,7 @@ const snap = () => sw.evaluate(() => snapshot());
 const deckOf = async (page) => (await snap()).decks.find((d) => d.url === page.url());
 const open = async (url, play = true) => { const p = await browser.newPage(); await p.goto(url); if (play) await p.evaluate(() => document.querySelector('#m').play()); return p; };
 const paused = (p) => p.evaluate(() => document.querySelector('#m').paused);
-await setS({ autoNext: false, prep: true });
+await setS({ autoNext: false, prep: true, together: false });
 
 // ---------------------------------------------------------------- 1. read-ahead
 const pA = await open(`${base}/a.html`);
@@ -114,11 +114,25 @@ for (let i = 0; i < 60; i++) { await sleep(500); if (!(await sw.evaluate(() => !
   await cmd({ type: 'scratch', on: false }); const t2 = await pC.evaluate(() => document.querySelector('#m').currentTime);
   check(t2 - t1 > 1.0, `song kept running underneath the scratch (slip mode, +${(t2 - t1).toFixed(2)} s)`);
   await cmd({ type: 'build', beats: 8 }); await sleep(600); d = await deckOf(pC); check(!!d.building, 'build-up running');
-  await sleep(5000); d = await deckOf(pC); check(!d.building && d.level > 0.05, `drop landed, song back (${d.level.toFixed(2)})`);
+  for (let i = 0; i < 40 && (await deckOf(pC)).building; i++) await sleep(250); await sleep(400); d = await deckOf(pC); check(!d.building && d.level > 0.05, `drop landed, song back (${d.level.toFixed(2)})`);
   await cmd({ type: 'drums', pattern: 'four' }); await sleep(800); d = await deckOf(pC); check(d.drums === 'four', 'drum machine on');
   await cmd({ type: 'drums', pattern: 'off' });
-  await cmd({ type: 'vocal', mode: 'inst' }); await sleep(500); d = await deckOf(pC); check(d.vocal === 'inst' && d.level > 0.03, `vocal cut keeps the beat (${d.level.toFixed(2)})`);
+  await cmd({ type: 'vocal', mode: 'inst' }); await sleep(500); { const pk = await peak(800); d = await deckOf(pC); check(d.vocal === 'inst' && pk > 0.03, `vocal cut keeps the beat (peak ${pk.toFixed(2)})`); }
   await cmd({ type: 'vocal', mode: 'off' });
+  // drop pads: each runs, lands on a bar line, and the song comes back at full level afterwards
+  for (const kind of ['echoout', 'backspin', 'bassdrop', 'stutter', 'swell', 'helix', 'reverse']) {
+    await sleep(600);
+    await cmd({ type: 'pad', kind });
+    let seen = false, lo = 9; const end = Date.now() + 9000;
+    while (Date.now() < end) { const x = await deckOf(pC); if (x.padding === kind) { seen = true; lo = Math.min(lo, x.level); } else if (seen) break; await sleep(60); }
+    await sleep(700); const pk = await peak(900), x = await deckOf(pC);
+    check(seen && !x.padding && pk > 0.08 && x.playing, `${kind}: ran and the song came back (dip ${lo.toFixed(2)}, after ${pk.toFixed(2)})`);
+    if (kind === 'stutter') check(lo < 0.05, `${kind}: the track really drops out in between (${lo.toFixed(3)})`);
+    if (kind === 'echoout') check(lo < pk * 0.4, `${kind}: only the echo tail is left in the break (${lo.toFixed(3)} vs ${pk.toFixed(2)})`);
+  }
+  // pressing one pad, then cancelling, leaves nothing behind
+  await cmd({ type: 'pad', kind: 'stutter' }); await sleep(900); await cmd({ type: 'cancelPad' }); await sleep(600);
+  { const pk = await peak(1200), x = await deckOf(pC); check(!x.padding && pk > 0.08, `cancelled pad: clean, full level (${pk.toFixed(2)})`); }
 }
 
 // ---------------------------------------------------------------- 5. ignored tab: starting it doesn't mix
@@ -170,6 +184,44 @@ for (let i = 0; i < 60; i++) { await sleep(500); if (!(await sw.evaluate(() => !
   let pk = 0; for (let i = 0; i < 30; i++) { await sleep(100); pk = Math.max(pk, (await deckOf(pR)).level); }
   check(pk > 0.05, `a read-ahead tab played by hand is heard (level ${pk.toFixed(2)})`);
   await pR.evaluate(() => document.querySelector('#m').pause()); await pR.close();
+}
+
+// ---------------------------------------------------------------- 9. TOGETHER: start a second song by hand, both keep playing, beat-locked
+{
+  await setS({ enabled: true, autoMix: true, together: true });
+  const all = await browser.pages();
+  for (const p of all) await p.evaluate(() => { const m = document.querySelector('#m'); if (m) m.pause(); }).catch(() => {});
+  await sleep(1500);
+  const p1 = await open(`${base}/a.html?t1`); await sleep(5000);
+  const p2 = await open(`${base}/c.html?t2`);
+  let ph = null; const t0 = Date.now();
+  for (let i = 0; i < 120 && ph !== 'mashup'; i++) { await sleep(300); ph = await sw.evaluate(() => mix && mix.phase); }
+  console.log('  together started after', ((Date.now() - t0) / 1000).toFixed(1), 's');
+  check(ph === 'mashup', `second song locks in alongside the first (${ph})`);
+  await sleep(6000);
+  const s = await snap(), d1 = s.decks.find((d) => d.url === p1.url()), d2 = s.decks.find((d) => d.url === p2.url());
+  check(d1.playing && d2.playing, 'both songs still playing 6 s later');
+  check(d1.level > 0.03 && d2.level > 0.03, `both audible (${d1.level.toFixed(2)}, ${d2.level.toFixed(2)})`);
+  check(d2.vocal === 'off' && d1.vocal === 'off', 'no vocals cut: both songs full');
+  check(d2.phaseErrMs != null && Math.abs(d2.phaseErrMs) < 30, `beats locked (${d2.phaseErrMs != null ? d2.phaseErrMs.toFixed(0) : '?'} ms)`);
+  // LOCK: compulsory while together; tempo edits refused until unlocked, relocks on the beat
+  const panelSend = (msg) => sw.evaluate(async (m) => { if (!self.__fp) { self.__fp = { l: null, onDisconnect: { addListener() {} }, onMessage: { addListener(f) { self.__fp.l = f; } }, postMessage() {} }; onPanel(self.__fp); } await self.__fp.l(m); }, msg);
+  check((await snap()).mix.locked === true, 'together starts locked');
+  const r0 = d2.baseRate;
+  await panelSend({ type: 'deck', id: d2.id, cmd: { type: 'rate', rate: 1.06 } }); await sleep(800);
+  check(Math.abs((await deckOf(p2)).baseRate - r0) < 0.005, 'locked: tempo change refused');
+  await panelSend({ type: 'lock', on: false }); await sleep(300);
+  await panelSend({ type: 'deck', id: d2.id, cmd: { type: 'rate', rate: 1.06 } }); await sleep(800);
+  const u = await deckOf(p2);
+  check(!(await snap()).mix.locked && Math.abs(u.baseRate - 1.06) < 0.005, `unlocked: tempo can be changed (${u.rate.toFixed(3)})`);
+  await panelSend({ type: 'lock', on: true }); await sleep(9000);
+  const l = await deckOf(p2);
+  check((await snap()).mix.locked && Math.abs(l.baseRate - r0) < 0.005 && l.phaseErrMs != null && Math.abs(l.phaseErrMs) < 30, `locked again: back on tempo and beat (base rate ${l.baseRate.toFixed(3)} vs ${r0.toFixed(3)}, ${l.phaseErrMs != null ? l.phaseErrMs.toFixed(0) : '?'} ms)`);
+  // you stop one yourself: the other carries on
+  await p1.evaluate(() => document.querySelector('#m').pause()); await sleep(2500);
+  const s2 = await snap(), e2 = s2.decks.find((d) => d.url === p2.url());
+  check(e2.playing && e2.level > 0.03 && !s2.mix && s2.masterId === e2.id, `pausing one leaves the other playing on its own (playing ${e2.playing}, level ${e2.level.toFixed(2)}, mix ${s2.mix && s2.mix.phase}, master ${s2.masterId === e2.id}, role ${e2.role})`);
+  await p2.evaluate(() => document.querySelector('#m').pause()); await p1.close(); await p2.close();
 }
 
 await browser.close(); server.close(); tls.close();

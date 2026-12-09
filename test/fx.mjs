@@ -31,6 +31,7 @@ const browser = await puppeteer.launch({ executablePath: CHROME, headless: true,
   userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ralpdj-fx-')), args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
 await browser.installExtension(EXT);
 const sw = await (await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().includes('background.js'))).worker();
+await sw.evaluate(async () => { await ready; settings.together = false; }); // these tests check mix-out handovers
 await sw.evaluate(async () => { await ready; });
 const setS = (patch) => sw.evaluate(async (p) => { settings = { ...settings, ...p }; publishWorld(); }, patch);
 const deckOf = async (url) => (await sw.evaluate(() => snapshot())).decks.find((d) => d.url === url);

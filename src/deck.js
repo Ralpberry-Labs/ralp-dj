@@ -101,7 +101,8 @@
     g.phWet = G(0); g.phLfo = ctx.createOscillator(); g.phLfo.frequency.value = 0.5; g.phDepth = G(650); g.phLfo.connect(g.phDepth);
     { let n = g.bHP; for (let i = 0; i < 4; i++) { const ap = BQ('allpass', 900 + i * 250, 0.7); g.phDepth.connect(ap.frequency); n.connect(ap); n = ap; } n.connect(g.phWet); g.phWet.connect(g.fxSum); }
     g.gate = G(1); g.fxSum.connect(g.gate);
-    g.post = g.gate; // everything after the effects reads from here
+    g.pad = G(1); g.gate.connect(g.pad); // one-shot performance pads (stutter, echo-out breaks) own this gain
+    g.post = g.pad; // everything after the effects reads from here
     g.post.connect(g.dry); g.dry.connect(g.mix); g.delay.connect(g.mix);
     // echo and reverb pads have their own lines so they never fight the transition automation
     g.uSend = G(0); g.uDelay = ctx.createDelay(4); g.uDelay.delayTime.value = 0.375; g.uFb = G(0.5); g.uFbHP = BQ('highpass', 300); g.uFbLP = BQ('lowpass', 5000);
@@ -289,7 +290,7 @@
     clearPerf() {
       if (this.g) { this.clearFx(); if (this.rolling || this.scratching) { this.rolling = 0; this.scratching = false; } this.wk({ type: 'slipOff' }); this.wk({ type: 'clearQueue' }); if (this.vocal !== 'off') this.setVocal('off'); }
       if (this.drumPattern !== 'off') this.setDrums('off');
-      this.cancelBuild(true);
+      this.cancelBuild(true); this.cancelPad();
     },
     // back to exactly how the page would sound without Ralp DJ (power off, tab ignored)
     neutral() {
@@ -386,12 +387,22 @@
     // -------- phase-lock loop: keep our beats on the master's beats by nudging playback rate
     pll() {
       const F = this.follow; if (!F || !this.an || this.el.paused) return;
+      if (this.pllHold && now() < this.pllHold) return; // the analysis window still holds audio from before a jump
       const P = F.periodMs / 1000;
       const r = this.an.phaseFor(P, Math.max(2, 4.5 * P)); // short window = little lag (tuned in sim: ~4 beats)
       if (!r || r.strength < 1.25) return;
       const mine = this.ctxToEpoch(r.anchor) + (this.lat || 0) * 1000;
       let d = ((mine - F.anchorEpoch) / F.periodMs) % 1; if (d < -0.5) d += 1; if (d >= 0.5) d -= 1;
       this.lastPhaseErrMs = d * F.periodMs;
+      // re-lock: jump straight onto the beat (quantize), once the analysis window only holds the new tempo
+      if (this.snapAfter && now() < this.snapAfter) { this.setRate(this.baseRate, true); return; } // hold still so the phase reading is clean
+      if (this.snapAfter && now() >= this.snapAfter) {
+        this.snapAfter = 0;
+        if (Math.abs(this.lastPhaseErrMs) > 15) {
+          this.el.currentTime = Math.max(0, this.el.currentTime + d * P * this.el.playbackRate); this.pllI = 0;
+          this.pllHold = now() + 4.8 * F.periodMs + 200; this.setRate(this.baseRate, true); return;
+        }
+      }
       if (this.firstLock) { this.firstLock = false; if (Math.abs(this.lastPhaseErrMs) < 200) send({ type: 'startErr', ms: this.lastPhaseErrMs }); }
       // d > 0: our beats land late -> play slightly faster
       this.pllI = clamp(this.pllI + 0.015 * d, -0.02, 0.02);
@@ -515,6 +526,97 @@
       clearTimeout(this.buildTimer); this.buildTimer = setTimeout(() => { this.building = null; this.report(true); }, Math.max(0, (tD - ctx.currentTime) * 1000 + 120));
       this.report(true);
       return dropEpoch;
+    },
+    // one-shot performance pads, each landing on the beat grid (researched from DJM Beat FX / Release FX,
+    // Engine DJ Main FX, Traktor): they end on the next bar line so the music comes back on the one
+    pad(kind) {
+      const g = this.g; if (!g) return null;
+      const gr = this.grid(), ctx = g.ctx, P = gr ? gr.periodMs / 1000 : this.beatSec(), nowT = ctx.currentTime;
+      const barAfter = (beats) => { // ctx time of the first bar line at least `beats` beats from now
+        const e = now() + beats * P * 1000;
+        if (!gr) return this.epochToCtx(e);
+        const bar = 4 * gr.periodMs; return this.epochToCtx(gr.downbeatEpoch + Math.ceil((e - gr.downbeatEpoch) / bar) * bar);
+      };
+      const beatAfter = (ms) => { const e = now() + ms; if (!gr) return this.epochToCtx(e); return this.epochToCtx(gr.downbeatEpoch + Math.ceil((e - gr.downbeatEpoch) / gr.periodMs) * gr.periodMs); };
+      const pg = g.pad.gain, hp = g.bHP.frequency, ramp = 0.004;
+      this.cancelBuild(true); this.cancelPad();
+      let tD, cleanup = [], after = [];
+      if (kind === 'echoout') {
+        // echo out: the beat that's playing echoes away (1/2-beat, darkening), the track drops out, back on the one
+        const t1 = beatAfter(120); tD = barAfter((t1 - nowT) / P + 2);
+        hold(g.uDelay.delayTime, nowT); g.uDelay.delayTime.setValueAtTime(clamp(P / 2, 0.05, 3.9), t1 - 0.01);
+        hold(g.uFb.gain, nowT); g.uFb.gain.setValueAtTime(0.68, t1 - 0.01);
+        hold(g.uSend.gain, nowT); g.uSend.gain.setValueAtTime(0, t1 - 0.01); g.uSend.gain.linearRampToValueAtTime(0.9, t1); g.uSend.gain.setValueAtTime(0.9, t1 + P); g.uSend.gain.linearRampToValueAtTime(0, t1 + P + 0.01);
+        hold(pg, nowT); pg.setValueAtTime(1, t1 + P - ramp); pg.linearRampToValueAtTime(0, t1 + P); pg.setValueAtTime(0, tD - ramp); pg.linearRampToValueAtTime(1, tD);
+        after.push(() => this.setFx('echo', !!this.fx.echo));
+        cleanup.push(() => this.hit('kick', tD, 0.8, g.extra));
+      } else if (kind === 'backspin') {
+        // backspin: the record is thrown backwards and slows to a stop, then the track drops back on the one
+        const t1 = beatAfter(120); tD = barAfter((t1 - nowT) / P + 1.5);
+        if (!g.worklet) return null;
+        this.wk({ type: 'spin', seconds: 3, speed: 3.2, halfLife: Math.min(0.22, P * 0.45), at: t1, tag: 'pad' });
+        this.wk({ type: 'slipOff', at: tD, tag: 'pad' });
+        hold(g.uSend.gain, nowT); g.uDelay.delayTime.setValueAtTime(clamp(P / 2, 0.05, 3.9), t1); g.uSend.gain.setValueAtTime(0.5, t1); g.uSend.gain.setValueAtTime(0, t1 + P);
+        after.push(() => this.setFx('echo', !!this.fx.echo));
+        cleanup.push(() => this.hit('boom', tD, 0.8, g.extra));
+      } else if (kind === 'bassdrop') {
+        // bass kill over the last beat of the bar, then the bass slams back with a sub boom on the one
+        tD = barAfter(1.2); const t0 = tD - P;
+        hold(hp, nowT); hp.setValueAtTime(10, t0); hp.exponentialRampToValueAtTime(300, t0 + P * 0.5); hp.setValueAtTime(300, tD - 0.005); hp.setValueAtTime(10, tD);
+        cleanup.push(() => this.hit('boom', tD, 1, g.extra), () => this.hit('kick', tD, 0.9, g.extra));
+      } else if (kind === 'swell') {
+        // reverb swell: a wash grows over 2 bars as the low end thins, then everything goes dry on the one
+        tD = barAfter(8); const t0 = tD - 8 * P;
+        this.ensureVerb();
+        hold(g.uVerb.gain, nowT); g.uVerb.gain.setValueAtTime(0.0001, t0); g.uVerb.gain.exponentialRampToValueAtTime(0.9, tD - 0.02); g.uVerb.gain.setValueAtTime(0, tD);
+        hold(hp, nowT); hp.setValueAtTime(10, t0); hp.exponentialRampToValueAtTime(400, tD - 0.02); hp.setValueAtTime(10, tD);
+        hold(pg, nowT); pg.setValueAtTime(1, tD - P); pg.linearRampToValueAtTime(0.35, tD - 0.01); pg.setValueAtTime(1, tD);
+        after.push(() => this.setFx('reverb', !!this.fx.reverb));
+        cleanup.push(() => this.hit('crash', tD, 0.7, g.extra));
+      } else if (kind === 'stutter') {
+        // stutter build: the track chops in time, faster and faster (1/8 -> 1/16 -> 1/32), released on the one
+        tD = barAfter(8); const t0 = tD - 8 * P;
+        hold(pg, nowT);
+        for (const [from, to, div] of [[0, 4, 2], [4, 6, 4], [6, 8, 8]]) {
+          const step = P / div;
+          for (let t = t0 + from * P; t < t0 + to * P - 1e-4; t += step) { pg.setValueAtTime(1, t); pg.setValueAtTime(1, t + step * 0.7 - ramp); pg.linearRampToValueAtTime(0, t + step * 0.7); pg.setValueAtTime(0, t + step - ramp); pg.linearRampToValueAtTime(1, t + step); }
+        }
+        pg.setValueAtTime(1, tD);
+        hold(hp, nowT); hp.setValueAtTime(10, t0 + 4 * P); hp.exponentialRampToValueAtTime(500, tD - 0.02); hp.setValueAtTime(10, tD);
+        cleanup.push(() => this.hit('crash', tD, 0.7, g.extra), () => this.hit('boom', tD, 0.8, g.extra));
+      } else if (kind === 'helix') {
+        // helix rise: one beat is frozen and looped while its speed (and pitch) climbs an octave into the drop
+        if (!g.worklet) return null;
+        tD = barAfter(4); const t0 = tD - 2 * P;
+        this.wk({ type: 'helix', seconds: P, toRate: 2, rampSec: 2 * P, at: t0, tag: 'pad' });
+        this.wk({ type: 'slipOff', at: tD, tag: 'pad' });
+        cleanup.push(() => this.hit('crash', tD, 0.8, g.extra), () => this.hit('boom', tD, 0.8, g.extra));
+      } else if (kind === 'reverse') {
+        // reverse: the last beat plays backwards into the one (classic vinyl rewind feel without the stop)
+        if (!g.worklet) return null;
+        tD = barAfter(1.5); const t0 = tD - P;
+        this.wk({ type: 'reverse', seconds: P, at: t0, tag: 'pad' });
+        this.wk({ type: 'slipOff', at: tD, tag: 'pad' });
+        cleanup.push(() => this.hit('crash', tD, 0.6, g.extra));
+      } else return null;
+      const hits = []; for (const f of cleanup) { const r = f(); if (r) hits.push(r); }
+      this.padding = { kind, until: this.ctxToEpoch(tD), hits };
+      clearTimeout(this.padTimer); this.padTimer = setTimeout(() => { this.padding = null; for (const f of after) f(); this.report(true); }, Math.max(0, (tD - ctx.currentTime) * 1000 + 150));
+      this.report(true);
+      return this.ctxToEpoch(tD);
+    },
+    cancelPad() {
+      const g = this.g, p = this.padding; clearTimeout(this.padTimer);
+      if (!g || !p) return;
+      this.padding = null;
+      for (const x of p.hits || []) { try { x.stop(); } catch { /* */ } }
+      this.wk({ type: 'clearQueue', tag: 'pad' }); this.wk({ type: 'slipOff' });
+      const t = g.ctx.currentTime;
+      for (const prm of [g.pad.gain]) { hold(prm, t); prm.setTargetAtTime(1, t, 0.01); }
+      hold(g.bHP.frequency, t); g.bHP.frequency.setTargetAtTime(10, t, 0.03);
+      hold(g.uSend.gain, t); hold(g.uVerb.gain, t); hold(g.uFb.gain, t);
+      this.setFx('echo', !!this.fx.echo); this.setFx('reverb', !!this.fx.reverb);
+      this.report(true);
     },
     cancelBuild(quiet) {
       const g = this.g, b = this.building; clearTimeout(this.buildTimer);
@@ -900,7 +1002,7 @@
         case 'neutral': this.neutral(); break;
         case 'cue': this.cue(m.mediaTime).then((r) => send({ type: 'scanResult', reqId: m.reqId, ...r })); break;
         case 'automate': this.automate(m); break;
-        case 'follow': this.follow = m.grid; if (m.reset) this.pllI = 0; break;
+        case 'follow': this.follow = m.grid; if (m.reset) this.pllI = 0; if (m.snap) { this.snapAfter = now() + 4.8 * m.grid.periodMs + 300; this.setRate(this.baseRate, true); } break;
         case 'unfollow': this.follow = null; this.setRate(this.baseRate * (1 + this.pllI)); break;
         case 'finishOut':
           this.gen++; this.clearPerf();
@@ -942,6 +1044,8 @@
         case 'scratchHold': if (m.on) { if (this.wk({ type: 'scratchStart', seconds: 3 })) this.scratching = true; } else this.scratch(false); break;
         case 'vocal': if (m.at && this.g) { if (this.wk({ type: 'vocal', mode: m.mode, at: this.epochToCtx(m.at) })) this.vocal = m.mode; } else this.setVocal(m.mode); break;
         case 'brake': this.brake(); break;
+        case 'pad': this.pad(m.kind); break;
+        case 'cancelPad': this.cancelPad(); break;
         case 'build': { const d = this.build(m.beats || 8, m); if (m.reqId) send({ type: 'buildResult', reqId: m.reqId, dropEpoch: d }); break; }
         case 'cancelBuild': this.cancelBuild(); break;
         case 'drums': this.setDrums(m.pattern); break;
@@ -988,7 +1092,7 @@
         type: 'status', ...this.info(), playing: !el.paused && !el.ended, ended: el.ended, time: el.currentTime, rate: el.playbackRate, baseRate: this.baseRate,
         semis: this.semis, mode: this.mode, ignored: !!this.ignored, shortForm: shortForm(), canShift: !!(this.g && this.g.canShift), role: this.role, scanning: this.scanning, ad: isAd(), level,
         grid, key: k && pickKey(k), heardKey: k && pickKey(DSP.transpose(k, this.semis)), loudDb: this.an ? this.an.loudnessDb() : null,
-        trimDb: this.trimDb, user: this.user, wave, fx: this.fx, vocal: this.vocal, drums: this.drumPattern, rolling: this.rolling, scratching: this.scratching, building: this.building ? this.building.dropEpoch : null, prepPct: this.prepPct, hasStructure: !!this.structure, phaseErrMs: this.follow ? this.lastPhaseErrMs : null, analysedSec: this.an ? this.an.seconds() : 0,
+        trimDb: this.trimDb, user: this.user, wave, fx: this.fx, vocal: this.vocal, drums: this.drumPattern, rolling: this.rolling, scratching: this.scratching, building: this.building ? this.building.dropEpoch : null, padding: this.padding ? this.padding.kind : null, prepPct: this.prepPct, hasStructure: !!this.structure, phaseErrMs: this.follow ? this.lastPhaseErrMs : null, analysedSec: this.an ? this.an.seconds() : 0,
       });
     },
   };

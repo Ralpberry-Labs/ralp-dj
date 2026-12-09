@@ -13,6 +13,7 @@ const DEFAULTS = {
   style: 'auto',      // auto | drop | blend | filter | echo | wash | brake | cut | fade
   prep: true,         // read queued songs ahead of time (muted, 8x): drops, intro, outro
   smartNext: true,    // pick the next song by key, tempo and energy
+  together: true,     // a second song started by hand plays WITH the first one, beat-locked (nothing gets paused)
   mashupVocals: 'b',  // mashup: 'b' = new song's vocals over the playing beat, 'a' = the other way, 'both'
   beats: 32,          // transition length in beats (8 bars, a typical DJ blend)
   softStop: 'fade',   // pausing the live track: off | fade | tape (tape stop)
@@ -140,7 +141,7 @@ function onDeck(d, m) {
       if (mix && prevUrl && m.url !== prevUrl && (d.id === mix.inId || d.id === mix.outId) && mix.phase !== 'scan') abortMix('the song in that tab changed', false, d.id === mix.outId ? 'in' : 'out');
       if (wave && wave.length) for (const p of panels) try { p.postMessage({ type: 'wave', id: d.id, wave, grid: m.grid }); } catch { /* */ }
       if (d.id === masterId) onMasterStatus(d);
-      if (mix && mix.sync && mix.phase !== 'scan' && d.id === mix.outId && m.grid && m.grid.conf > 0.3) tell(mix.inId, { type: 'follow', grid: m.grid });
+      if (mix && mix.sync && !mix.unlocked && mix.phase !== 'scan' && d.id === mix.outId && m.grid && m.grid.conf > 0.3) tell(mix.inId, { type: 'follow', grid: m.grid });
       if (d.id === masterId || (mix && d.id === mix.inId)) publishWorld();
       pushPanels();
       break;
@@ -190,9 +191,11 @@ function onPlay(d, m) {
   const master = masterId && decks.get(masterId);
   const masterLive = master && master.id !== d.id && master.st && master.st.playing;
   if (d.id === masterId || !masterLive) { setMaster(d.id); return; }
+  if (d.loose && d.loose === (d.st && d.st.url)) { assignSlot(d.id); pushPanels(true); return; } // already playing alongside, unlocked
   if (!settings.autoMix) { tell(d.id, { type: 'role', role: 'solo' }); assignSlot(d.id); pushPanels(true); return; }
+  if (mix && mix.trigger === 'together') { tell(d.id, { type: 'role', role: 'solo' }); assignSlot(d.id); pushPanels(true); return; } // a third song: leave it alone
   if (mix) abortMix('a newer track started', true, 'in');
-  startMix(masterId, d.id, 'play');
+  startMix(masterId, d.id, settings.together ? 'together' : 'play');
 }
 
 function onStop(d, m) {
@@ -247,14 +250,14 @@ function planMix(A, scan, opts = {}) {
     let best = null;
     for (const mlt of [1, 2, 0.5]) { const r = (Ag.heardBpm * mlt) / scan.bpm; if (!best || Math.abs(r - 1) < Math.abs(best.r - 1)) best = { r, mlt }; }
     out.tempoChange = best.r - 1; out.mlt = best.mlt;
-    if (Math.abs(best.r - 1) <= settings.maxTempo) { out.sync = true; out.rate = best.r; if (best.mlt !== 1) out.notes.push(best.mlt === 2 ? 'double-time match' : 'half-time match'); }
+    if (Math.abs(best.r - 1) <= (opts.mashup ? Math.max(settings.maxTempo, 0.25) : settings.maxTempo)) { out.sync = true; out.rate = best.r; if (best.mlt !== 1) out.notes.push(best.mlt === 2 ? 'double-time match' : 'half-time match'); }
     else out.notes.push(`tempos too far apart (${Math.round(Ag.heardBpm)} vs ${Math.round(scan.bpm)} BPM)`);
   } else out.notes.push(!aBeat ? 'no steady beat in the playing track' : 'no steady beat in the new track');
   // key: Camelot rules; relative major/minor (e.g. C minor & E♭ major) mixes as is
   const ka = A.heardKey, kb = scan && scan.key;
   out.compat = DSP.compat(ka, kb);
-  if (ka && kb && settings.keyMatch && out.compat.kind === 'clash' && scan.canShift !== false) {
-    const fix = DSP.bestShift(ka, kb, 2);
+  if (ka && kb && (settings.keyMatch || opts.mashup) && out.compat.kind === 'clash' && scan.canShift !== false) { // two songs at once must be in key
+    const fix = DSP.bestShift(ka, kb, opts.mashup ? 3 : 2);
     if (fix.semis) { out.semis = fix.semis; out.compat = fix.result; out.notes.push(`key shifted ${fix.semis > 0 ? '+' : ''}${fix.semis} → ${fix.key.camelot}`); }
   }
   const harmonic = out.compat.kind !== 'clash';
@@ -265,7 +268,7 @@ function planMix(A, scan, opts = {}) {
   if (opts.mashup) {
     out.style = 'mashup'; out.beats = 4; out.beatMs = aBeat ? Ag.periodMs : 500;
     // vocals usually start after the intro: begin the mashup there
-    if (S && S.introEnd > out.mixIn + 1 && S.introEnd < (scan.duration || 1e9) * 0.5) out.mixIn = S.introEnd;
+    if (!opts.keepPos && S && S.introEnd > out.mixIn + 1 && S.introEnd < (scan.duration || 1e9) * 0.5) out.mixIn = S.introEnd;
     return out;
   }
   // a drop we can land on the beat: the new song's drop comes in exactly when the transition ends
@@ -348,11 +351,19 @@ async function startMix(outId, inId, trigger) {
     return;
   }
   const A = Ad.st;
-  const mashup = trigger === 'mashup';
-  const plan = planMix(A, scan, { mashup });
-  if (mashup && scan.canShift === false) { abortMix('this site blocks the audio processor a mashup needs'); return; }
-  if (mashup && !plan.sync) { abortMix(`a mashup needs both songs on the beat (${plan.notes[0] || 'tempos too far apart'})`); return; }
-  my.plan = plan; my.sync = plan.sync;
+  const together = trigger === 'together', mashup = trigger === 'mashup' || together;
+  const plan = planMix(A, scan, { mashup, keepPos: together });
+  if (together && !(plan.sync && A.grid)) {
+    // can't lock these two (tempos too far apart / no steady beat): still play both, as they are
+    mix = null; publishWorld(); Bd.loose = Bd.st && Bd.st.url;
+    tell(inId, { type: 'role', role: 'solo' }); tell(inId, { type: 'transport', action: 'play' });
+    notifyPanels(`Playing both, but not beat-locked: ${plan.notes[0] || 'no steady beat'}.`);
+    toast(inId, `Playing alongside (not beat-locked: ${plan.notes[0] || 'no steady beat'})`, 4000);
+    pushPanels(true); return;
+  }
+  if (mashup && scan.canShift === false && !together) { abortMix('this site blocks the audio processor a mashup needs'); return; }
+  if (mashup && !together && !plan.sync) { abortMix(`a mashup needs both songs on the beat (${plan.notes[0] || 'tempos too far apart'})`); return; }
+  my.plan = plan; my.sync = plan.sync; my.locked = mashup && plan.sync; // songs playing together stay locked until unlocked
   // when: a phrase/bar line of the playing song, far enough ahead for the new tab to seek and buffer
   const lead = 2200, P = plan.beatMs;
   let start = now() + lead;
@@ -386,7 +397,7 @@ async function startMix(outId, inId, trigger) {
   tell(inId, { ...common, dir: 'in' });
   if (plan.sync && A.grid) tell(inId, { type: 'follow', grid: A.grid, reset: true });
   if (mashup) {
-    const v = settings.mashupVocals;
+    const v = together ? 'both' : settings.mashupVocals;
     if (v !== 'both') { tell(outId, { type: 'vocal', mode: v === 'b' ? 'inst' : 'vox', at: start }); tell(inId, { type: 'vocal', mode: v === 'b' ? 'vox' : 'inst', at: start }); }
     my.timers.push(setTimeout(() => { if (mix === my) { my.phase = 'mashup'; pushPanels(true); } }, Math.max(0, start - now())));
     // a mashup has no end to check, so check now that the new song really plays
@@ -396,6 +407,23 @@ async function startMix(outId, inId, trigger) {
     my.timers.push(setTimeout(() => finishMix(my), Math.max(0, my.endEpoch - now() + 250)));
   }
   pushPanels(true);
+}
+
+// LOCK: songs playing together are held at one tempo, in key and on the beat. Unlock to play with it; locking
+// again puts the new song straight back on the playing song's tempo, key and beat.
+function lockMix(on) {
+  const my = mix; if (!my || !my.plan || (my.phase !== 'mashup' && my.phase !== 'scheduled')) return;
+  if (!on) { my.locked = false; my.unlocked = true; tell(my.inId, { type: 'unfollow' }); pushPanels(true); return; }
+  const A = decks.get(my.outId), B = decks.get(my.inId);
+  if (!A || !B || !A.st || !A.st.grid || !B.st) return notifyPanels('Both songs need a steady beat to lock.');
+  const bpmB = (my.scan && my.scan.bpm) || (B.st.grid && B.st.grid.trackBpm); if (!bpmB) return notifyPanels('No beat read on the new song yet.'); // the song's own tempo, read at speed 1 (a live reading still holds any hand-made change)
+  let best = null; for (const mlt of [1, 2, 0.5]) { const r = (A.st.grid.heardBpm * mlt) / bpmB; if (!best || Math.abs(r - 1) < Math.abs(best - 1)) best = r; }
+  if (Math.abs(best - 1) > 0.25) return notifyPanels('Tempos are too far apart to lock.');
+  tell(my.inId, { type: 'shift', semis: my.plan.semis || 0 });
+  tell(A.id, { type: 'shift', semis: 0 });
+  tell(my.inId, { type: 'rate', rate: best });
+  tell(my.inId, { type: 'follow', grid: A.st.grid, reset: true, snap: true });
+  my.locked = true; my.unlocked = false; pushPanels(true);
 }
 
 // leave a mashup: keep one song, blend the other out over 4 bars on the beat
@@ -456,7 +484,7 @@ function abortMix(reason, quiet, keep) {
   saveState(); pushPanels(true);
 }
 
-function styleName(s) { return { drop: 'Drop swap', blend: 'EQ blend', filter: 'Filter sweep', echo: 'Echo out', wash: 'Reverb wash', brake: 'Tape stop', cut: 'Cut', fade: 'Fade', mashup: 'Mashup' }[s] || s; }
+function styleName(s) { return { together: 'Together', drop: 'Drop swap', blend: 'EQ blend', filter: 'Filter sweep', echo: 'Echo out', wash: 'Reverb wash', brake: 'Tape stop', cut: 'Cut', fade: 'Fade', mashup: 'Mashup' }[s] || s; }
 
 function onMasterStatus(d) {
   const st = d.st;
@@ -519,7 +547,7 @@ function snapshot() {
   return {
     // an empty deck shows the song that would play next
     type: 'state', decks: list, masterId, nextId, slots: viewSlots(), xfader, settings,
-    mix: mix && { outId: mix.outId, inId: mix.inId, phase: mix.phase, trigger: mix.trigger, startEpoch: mix.startEpoch, endEpoch: mix.endEpoch, plan: mix.plan, scan: mix.scan && { bpm: mix.scan.bpm, key: mix.scan.key, conf: mix.scan.conf, cached: !!mix.scan.cached } },
+    mix: mix && { outId: mix.outId, inId: mix.inId, phase: mix.phase, locked: !!mix.locked, trigger: mix.trigger, startEpoch: mix.startEpoch, endEpoch: mix.endEpoch, plan: mix.plan, scan: mix.scan && { bpm: mix.scan.bpm, key: mix.scan.key, conf: mix.scan.conf, cached: !!mix.scan.cached } },
     candidates: candidates().map((d) => d.id), now: now(),
   };
 }
@@ -552,7 +580,12 @@ function onPanel(port) {
       case 'endMashup': endMashup(m.keep); break;
       case 'prepNow': { const d = decks.get(m.id); if (d && !prepBusy && !mix && settings.enabled !== false && !skipped(d)) { d.prepFailedFor = null; d.preppedFor = null; prepBusy = true; d.prepping = request(d.id, { type: 'prep' }, 400000).then((r) => { if (r.ok) remember(d, r); }).finally(() => { prepBusy = false; d.prepping = null; pushPanels(true); }); } break; }
       case 'setNext': nextId = m.id; assignSlot(m.id); saveState(); break;
-      case 'deck': tell(m.id, m.cmd); break;
+      case 'deck': {
+        const meddle = m.cmd && ['rate', 'nudge', 'shift', 'unfollow'].includes(m.cmd.type);
+        if (meddle && mix && mix.locked && (m.id === mix.inId || m.id === mix.outId)) { notifyPanels('Locked: both songs are held at the same tempo, key and beat. Press UNLOCK to change that.'); break; }
+        tell(m.id, m.cmd); break;
+      }
+      case 'lock': lockMix(!!m.on); break;
       case 'xfader': xfader = clamp(m.value, 0, 1); applyXfader(); saveState(); break;
       case 'focus': { const d = decks.get(m.id); if (d) { chrome.tabs.update(d.tabId, { active: true }); chrome.tabs.get(d.tabId).then((t) => chrome.windows.update(t.windowId, { focused: true })).catch(() => {}); } break; }
       case 'sync': {
@@ -565,7 +598,7 @@ function onPanel(port) {
         tell(me.id, { type: 'follow', grid: ms.st.grid, reset: true });
         break;
       }
-      case 'unsync': tell(m.id, { type: 'unfollow' }); break;
+      case 'unsync': if (mix && mix.locked && (m.id === mix.inId || m.id === mix.outId)) { notifyPanels('Locked: press UNLOCK first.'); break; } tell(m.id, { type: 'unfollow' }); break;
     }
     pushPanels(true);
   });

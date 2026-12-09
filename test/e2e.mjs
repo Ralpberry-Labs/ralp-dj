@@ -32,6 +32,7 @@ const browser = await puppeteer.launch({
 });
 await browser.installExtension(EXT);
 const sw = await (await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().includes('background.js'), { timeout: 10000 })).worker();
+await sw.evaluate(async () => { await ready; settings.together = false; }); // these tests check mix-out handovers
 const log = (...a) => console.log(new Date().toISOString().slice(14, 23), ...a);
 for (let round = 1; round <= (+process.env.ROUNDS || 1); round++) {
 console.log(`--- round ${round}`);

@@ -98,12 +98,14 @@
   $('#mashBtn').onclick = () => send({ type: 'mashup' });
   $('#mashKeepB').onclick = () => send({ type: 'endMashup', keep: 'in' });
   $('#mashKeepA').onclick = () => send({ type: 'endMashup', keep: 'out' });
+  $('#lockBtn').onclick = () => send({ type: 'lock', on: !(S && S.mix && S.mix.locked) });
   $('#abortBtn').onclick = () => send({ type: 'abort' });
   $('#xfader').oninput = (e) => send({ type: 'xfader', value: +e.target.value });
   $('#xfader').ondblclick = (e) => { e.target.value = 0.5; send({ type: 'xfader', value: 0.5 }); };
   $('#openFull').onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL('src/panel.html') });
   const patch = (p) => send({ type: 'settings', patch: p });
   $('#autoMix').onclick = () => patch({ autoMix: !(S && S.settings.autoMix) });
+  $('#together').onclick = () => patch({ together: !(S && S.settings.together) });
   $('#power').onclick = () => patch({ enabled: !(S && S.settings.enabled !== false) });
   $('#powerOn').onclick = () => patch({ enabled: true });
   const styleSeg = seg('#styleSeg', (v) => patch({ style: v }));
@@ -127,6 +129,7 @@
   $('#buildPad').onclick = () => fx({ type: 'build', beats: 8 });
   $('#brakePad').onclick = () => fx({ type: 'brake' });
   $('#impactPad').onclick = () => { fx({ type: 'hit', kind: 'boom' }); fx({ type: 'hit', kind: 'crash' }); };
+  document.querySelectorAll('[data-pad]').forEach((b) => (b.onclick = () => fx({ type: 'pad', kind: b.dataset.pad })));
   $('#fxClear').onclick = () => { fx({ type: 'clearFx' }); fx({ type: 'drums', pattern: 'off' }); };
   const vocalSeg = seg('#vocalSeg', (v) => fx({ type: 'vocal', mode: v }));
   const drumSeg = seg('#drumSeg', (v) => fx({ type: 'drums', pattern: v }));
@@ -135,7 +138,8 @@
     for (const b of document.querySelectorAll('[data-fx]')) b.setAttribute('aria-pressed', String(!!(st && st.fx && st.fx[b.dataset.fx])));
     setSeg(vocalSeg, st && st.vocal || 'off'); setSeg(drumSeg, st && st.drums || 'off');
     const slot = S && (S.slots.A === fxId() ? 'A' : S.slots.B === fxId() ? 'B' : '');
-    const on = st ? [...Object.keys(st.fx || {}).filter((k) => st.fx[k]), st.vocal && st.vocal !== 'off' ? (st.vocal === 'inst' ? 'no vocals' : 'vocals only') : '', st.drums && st.drums !== 'off' ? `drums ${st.drums}` : '', st.building ? 'building…' : ''].filter(Boolean) : [];
+    const on = st ? [...Object.keys(st.fx || {}).filter((k) => st.fx[k]), st.vocal && st.vocal !== 'off' ? (st.vocal === 'inst' ? 'no vocals' : 'vocals only') : '', st.drums && st.drums !== 'off' ? `drums ${st.drums}` : '', st.building ? 'building…' : '', st.padding ? `${st.padding}…` : ''].filter(Boolean) : [];
+    document.querySelectorAll('[data-pad]').forEach((b) => b.classList.toggle('on', !!(st && st.padding === b.dataset.pad)));
     $('#fxOn').textContent = st ? `on deck ${slot || '?'}: ${trim(st.title)}${on.length ? ' · ' + on.join(', ') : ''}` : 'no deck';
   }
   function note(text) { const n = $('#notice'); n.textContent = text; n.hidden = false; clearTimeout(n._t); n._t = setTimeout(() => (n.hidden = true), 5000); }
@@ -164,6 +168,7 @@
     $('#power').setAttribute('aria-pressed', String(on)); $('#power').setAttribute('aria-label', on ? 'Ralp DJ on' : 'Ralp DJ off');
     $('#offBanner').hidden = on;
     $('#autoMix').setAttribute('aria-pressed', String(!!st.autoMix));
+    $('#together').setAttribute('aria-pressed', String(st.together !== false));
     for (const slot of ['A', 'B']) renderDeck(decksUI[slot], deckState(m.slots[slot]));
     renderMixer(); renderNext(); renderFx();
   }
@@ -176,6 +181,9 @@
     const mix = S.mix, isMaster = S.masterId === d.id, isIn = mix && mix.inId === d.id, isOut = mix && mix.outId === d.id;
     ui.root.classList.toggle('live', isMaster && d.playing);
     ui.root.classList.toggle('ignored', !!d.ignored);
+    const lockedDeck = !!(S.mix && S.mix.locked && (d.id === S.mix.inId || d.id === S.mix.outId));
+    ui.root.classList.toggle('locked', lockedDeck);
+    for (const el of [ui.rate, ui.sync, ...ui.root.querySelectorAll('.nudge, .kdown, .kup')]) { el.disabled = lockedDeck; if (lockedDeck) el.title = 'Locked to the other song: press 🔒 LOCKED to unlock'; }
     let b = '', cls = 'badge';
     if (d.ignored) b = 'IGNORED';
     else if (d.ad) { b = 'AD'; cls += ' scan'; }
@@ -241,6 +249,9 @@
     mixBtn.classList.toggle('busy', !!mix && mix.trigger !== 'mashup');
     const inMash = mix && (mix.phase === 'mashup');
     $('#mashCtl').hidden = !inMash;
+    const locked = !!(mix && mix.locked); const lb = $('#lockBtn');
+    lb.setAttribute('aria-pressed', String(locked)); lb.textContent = locked ? '🔒 LOCKED' : '🔓 UNLOCKED'; lb.classList.toggle('red', !locked);
+    document.body.classList.toggle('mix-locked', locked);
     mashBtn.classList.toggle('red', !!inMash); mashBtn.classList.toggle('busy', !!(mix && mix.trigger === 'mashup'));
     $('#abortBtn').hidden = !mix;
     // progress of the running transition
