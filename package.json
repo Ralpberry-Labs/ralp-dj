@@ -1,0 +1,12 @@
+{
+  "name": "ralp-dj",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome extension that DJ-mixes from one tab's song into the next: beat-matched, key-matched.",
+  "scripts": {
+    "test": "node test/dsp.test.mjs",
+    "e2e": "node test/e2e.mjs"
+  },
+  "devDependencies": { "puppeteer-core": "^24.0.0" },
+  "license": "MIT"
+}

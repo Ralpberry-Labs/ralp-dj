@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ralp DJ</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true"></span><h1>RALP <b>DJ</b></h1></div>
+  <div class="top-actions">
+    <label class="switch" title="Mix automatically when a song starts in another tab">
+      <input type="checkbox" id="autoMix"><span class="slider" aria-hidden="true"></span><span class="lbl">Auto-mix</span>
+    </label>
+    <button id="openFull" class="ghost" title="Open the full console in a tab">⤢ Console</button>
+  </div>
+</header>
+
+<main id="console">
+  <section class="deck" id="deckA" data-slot="A" aria-label="Deck 1"></section>
+
+  <section class="mixer" aria-label="Mixer">
+    <div class="match" id="match" aria-live="polite">
+      <div class="match-row"><span class="m-label">TEMPO</span><span id="mTempo">—</span></div>
+      <div class="match-row"><span class="m-label">KEY</span><span id="mKey">—</span></div>
+    </div>
+    <div class="mixstate" id="mixState" role="status" aria-live="polite">Play a song in any tab.</div>
+    <div class="mixbar" aria-hidden="true"><div id="mixProgress"></div></div>
+    <button id="mixBtn" class="mix">MIX</button>
+    <button id="abortBtn" class="ghost small" hidden>Cancel mix</button>
+    <div class="xfade">
+      <span aria-hidden="true">1</span>
+      <input type="range" id="xfader" min="0" max="1" step="0.01" value="0.5" aria-label="Crossfader, left is deck 1, right is deck 2">
+      <span aria-hidden="true">2</span>
+    </div>
+    <div class="row opts">
+      <label>Transition
+        <select id="style">
+          <option value="auto">Auto (smart)</option>
+          <option value="blend">EQ blend (bass swap)</option>
+          <option value="filter">Filter sweep</option>
+          <option value="echo">Echo out</option>
+          <option value="cut">Cut on the one</option>
+          <option value="fade">Plain fade</option>
+        </select>
+      </label>
+      <label>Length
+        <select id="beats">
+          <option value="8">2 bars</option>
+          <option value="16">4 bars</option>
+          <option value="32">8 bars</option>
+          <option value="64">16 bars</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <section class="deck" id="deckB" data-slot="B" aria-label="Deck 2"></section>
+</main>
+
+<section class="next" aria-label="Up next">
+  <h2>Up next <small>tabs with a song loaded</small></h2>
+  <ul id="nextList"></ul>
+</section>
+
+<details class="settings">
+  <summary>Settings</summary>
+  <div class="grid">
+    <label class="switch"><input type="checkbox" id="autoNext"><span class="slider" aria-hidden="true"></span><span class="lbl">Mix into the next tab when a song ends</span></label>
+    <label class="switch"><input type="checkbox" id="keyMatch"><span class="slider" aria-hidden="true"></span><span class="lbl">Key match (shift ±1–2 semitones on clashes)</span></label>
+    <label class="switch"><input type="checkbox" id="levelMatch"><span class="slider" aria-hidden="true"></span><span class="lbl">Match loudness</span></label>
+    <label class="switch"><input type="checkbox" id="returnTempo"><span class="slider" aria-hidden="true"></span><span class="lbl">Glide back to the song's own tempo after a mix</span></label>
+    <label class="switch"><input type="checkbox" id="toasts"><span class="slider" aria-hidden="true"></span><span class="lbl">On-page messages</span></label>
+    <label>Max tempo change for beat-matching
+      <select id="maxTempo"><option value="0.04">±4%</option><option value="0.06">±6%</option><option value="0.08">±8%</option><option value="0.12">±12%</option><option value="0.16">±16%</option></select>
+    </label>
+  </div>
+  <p class="hint">Shortcuts: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> mix now · <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> auto-mix on/off</p>
+</details>
+
+<div id="notice" class="notice" role="alert" hidden></div>
+
+<template id="deckTpl">
+  <div class="deck-head">
+    <span class="deck-name"></span>
+    <span class="badge"></span>
+    <button class="ghost small goto" title="Go to this tab">↗</button>
+  </div>
+  <div class="deck-body">
+    <div class="platter" aria-hidden="true"><div class="vinyl"><div class="label"></div></div><div class="tonearm"></div></div>
+    <div class="readout">
+      <div class="title"></div>
+      <div class="artist"></div>
+      <div class="nums">
+        <div class="bpm"><b>—</b><small>BPM</small></div>
+        <div class="key"><b>—</b><small></small></div>
+      </div>
+      <div class="tempo"></div>
+      <div class="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    </div>
+  </div>
+  <canvas class="wave" height="64" aria-hidden="true"></canvas>
+  <div class="pos"><span class="t">0:00</span><input type="range" class="seek" min="0" max="1" step="0.1" value="0" aria-label="Position"><span class="d">0:00</span></div>
+  <div class="transport">
+    <button class="play" aria-label="Play">▶</button>
+    <button class="sync" aria-pressed="false">SYNC</button>
+    <button class="nudge" data-a="-0.04" aria-label="Nudge back">◀◀</button>
+    <button class="nudge" data-a="0.04" aria-label="Nudge forward">▶▶</button>
+    <span class="keyshift"><button class="kdown" aria-label="Key down a semitone">♭</button><span class="semis">0</span><button class="kup" aria-label="Key up a semitone">♯</button></span>
+  </div>
+  <div class="strip">
+    <div class="knobs">
+      <label class="knob"><input type="range" data-k="eq2" min="0" max="1.6" step="0.01" value="1"><span class="dial"></span><span class="cap">HI</span></label>
+      <label class="knob"><input type="range" data-k="eq1" min="0" max="1.6" step="0.01" value="1"><span class="dial"></span><span class="cap">MID</span></label>
+      <label class="knob"><input type="range" data-k="eq0" min="0" max="1.6" step="0.01" value="1"><span class="dial"></span><span class="cap">LOW</span></label>
+      <label class="knob filter"><input type="range" data-k="filter" min="-1" max="1" step="0.01" value="0"><span class="dial"></span><span class="cap">FILTER</span></label>
+    </div>
+    <div class="fader-wrap">
+      <div class="meter" aria-hidden="true"><div></div></div>
+      <input type="range" class="fader" min="0" max="1" step="0.01" value="1" aria-label="Channel volume">
+    </div>
+    <label class="pitch">TEMPO<input type="range" class="rate" min="0.84" max="1.16" step="0.001" value="1" aria-label="Tempo"></label>
+  </div>
+  <div class="empty">Play a song in any tab<br><small>YouTube, YouTube Music, SoundCloud, Bandcamp, Mixcloud…</small></div>
+</template>
+
+<script src="dsp.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>
