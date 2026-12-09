@@ -1,6 +1,6 @@
 {
   "name": "ralp-dj",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Auto-DJ Chrome extension: mixes from one browser tab's song into the next, beat-matched and key-matched (Camelot), with EQ blends.",
   "scripts": {

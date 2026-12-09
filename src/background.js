@@ -52,23 +52,44 @@ const tell = (id, m) => post(decks.get(id), m);
 function toast(id, text, ms) { if (settings.toasts) tell(id, { type: 'toast', text, ms }); }
 
 // ------------------------------------------------------------------ deck ports
-chrome.runtime.onConnect.addListener(async (port) => {
-  await ready;
-  if (port.name === 'panel') return onPanel(port);
+// listeners are attached synchronously (messages that arrive while settings load would be lost otherwise)
+// and replayed once ready
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === 'panel') { ready.then(() => onPanel(port)); return; }
   if (port.name !== 'deck' || !port.sender || !port.sender.tab) return;
   const id = `${port.sender.tab.id}:${port.sender.frameId || 0}`;
   const d = { id, tabId: port.sender.tab.id, frameId: port.sender.frameId || 0, port, st: null, seen: now(), loadedAt: now(), pending: new Map() };
-  decks.set(id, d);
-  port.onMessage.addListener((m) => onDeck(d, m));
+  const early = [];
+  let isReady = false;
+  port.onMessage.addListener((m) => { if (isReady) onDeck(d, m); else early.push(m); });
   port.onDisconnect.addListener(() => {
-    if (decks.get(id) === d) decks.delete(id);
-    if (mix && (mix.inId === id || mix.outId === id)) abortMix('a tab closed');
+    for (const r of d.pending.values()) r({ ok: false, reason: 'tab gone' });
+    d.pending.clear();
+    if (decks.get(id) !== d) return;
+    decks.delete(id);
+    if (mix && (mix.inId === id || mix.outId === id)) abortMix('a tab closed', false, mix.outId === id ? 'in' : 'out');
     if (masterId === id) { masterId = null; publishWorld(); }
     if (nextId === id) nextId = null;
-    pushPanels(true);
+    saveState(); pushPanels(true);
   });
-  post(d, { type: 'id', id, world: world() });
+  ready.then(() => {
+    const old = decks.get(id);
+    if (old && old !== d) { for (const r of old.pending.values()) r({ ok: false, reason: 'reconnected' }); }
+    decks.set(id, d);
+    post(d, { type: 'id', id, world: world() });
+    isReady = true; for (const m of early.splice(0)) onDeck(d, m);
+  });
 });
+// small bits of state that must survive the service worker sleeping
+function saveState() { chrome.storage.session.set({ conductor: { masterId, nextId, xfader, autoNextDoneFor } }).catch(() => {}); }
+const restored = chrome.storage.session.get('conductor').then((r) => {
+  const c = r.conductor; if (!c) return;
+  masterId = c.masterId; nextId = c.nextId; xfader = c.xfader != null ? c.xfader : 0.5; autoNextDoneFor = c.autoNextDoneFor;
+}).catch(() => {});
+// after a restart, ask every tab's deck to check in (paused decks would otherwise stay unknown)
+ready.then(() => restored).then(() => chrome.tabs.query({})).then((tabs) => {
+  for (const t of tabs) if (t.id != null && /^https?:|^file:/.test(t.url || '')) chrome.tabs.sendMessage(t.id, { type: 'ralp-ping' }).catch(() => {});
+}).catch(() => {});
 
 function onDeck(d, m) {
   d.seen = now();
@@ -95,6 +116,7 @@ function onDeck(d, m) {
         chrome.storage.local.set({ startLat });
       }
       break;
+    case 'startFailed': if (mix && d.id === mix.inId) abortMix(m.reason || 'the new track could not start'); break;
     case 'waitingAd': if (mix && d.id === mix.inId) { mix.waitingAd = true; pushPanels(true); } break;
     case 'error': console.warn('[Ralp DJ]', d.id, m.msg); break;
   }
@@ -112,7 +134,7 @@ function request(id, msg, timeoutMs) {
 
 // ------------------------------------------------------------------ who plays
 function setMaster(id) {
-  masterId = id; autoNextDoneFor = null;
+  masterId = id; autoNextDoneFor = null; saveState();
   if (nextId === id) nextId = null;
   assignSlot(id);
   tell(id, { type: 'role', role: 'master' });
@@ -125,13 +147,14 @@ function onPlay(d, m) {
   const masterLive = master && master.id !== d.id && master.st && master.st.playing;
   if (d.id === masterId || !masterLive) { setMaster(d.id); return; }
   if (!settings.autoMix) { tell(d.id, { type: 'role', role: 'solo' }); assignSlot(d.id); pushPanels(true); return; }
-  if (mix) abortMix('a newer track started', true);
+  if (mix) abortMix('a newer track started', true, 'in');
   startMix(masterId, d.id, 'play');
 }
 
 function onStop(d, m) {
   if (mix && !mix.ending) {
     if (d.id === mix.inId && mix.phase === 'mixing' && m.type === 'pause' && !mix.expectPauseIn) abortMix('you paused the new track');
+    else if (d.id === mix.outId && mix.phase === 'mixing' && m.type === 'pause') abortMix('you paused the old track', true, 'in');
   }
   if (d.id === masterId) publishWorld();
   pushPanels(true);
@@ -243,6 +266,8 @@ async function startMix(outId, inId, trigger) {
 
 function finishMix(my) {
   if (mix !== my || my.aborted) return;
+  const B = decks.get(my.inId);
+  if (!B || !B.st || !B.st.playing) return abortMix('the new track did not start', false, 'out');
   my.ending = true;
   tell(my.outId, { type: 'finishOut' });
   tell(my.inId, { type: 'unfollow' });
@@ -254,13 +279,24 @@ function finishMix(my) {
   pushPanels(true);
 }
 
-function abortMix(reason, quiet) {
+// keep: which track stays when a mix stops early. 'out' (default) goes back to the playing track; 'in' (the new
+// track already audible and the old one gone or replaced) finishes the change quickly instead.
+function abortMix(reason, quiet, keep) {
   const my = mix; if (!my) return;
-  my.aborted = true; my.timers.forEach(clearTimeout); mix = null; publishWorld();
-  tell(my.outId, { type: 'resetAuto' });
-  tell(my.inId, { type: 'abortIn', pause: my.phase !== 'mixing' });
-  if (!quiet) toast(my.inId, `Mix cancelled: ${reason}.`, 3000);
-  pushPanels(true);
+  my.aborted = true; my.timers.forEach(clearTimeout); mix = null;
+  const inLive = decks.has(my.inId) && my.phase === 'mixing';
+  if (keep === 'in' && inLive) {
+    tell(my.inId, { type: 'unfollow' }); tell(my.inId, { type: 'settle' });
+    if (decks.has(my.outId)) tell(my.outId, { type: 'fadeOutPause', sec: 1.2 });
+    setMaster(my.inId);
+  } else {
+    if (decks.has(my.outId)) tell(my.outId, { type: 'settle' });
+    tell(my.inId, { type: 'abortIn', fade: my.phase === 'mixing' });
+    if (keep === 'in' && !decks.has(my.outId)) masterId = null;
+  }
+  publishWorld();
+  if (!quiet) toast(keep === 'in' && inLive ? my.inId : my.outId, `Mix stopped: ${reason}.`, 3000);
+  saveState(); pushPanels(true);
 }
 
 function styleName(s) { return { blend: 'EQ blend', filter: 'Filter sweep', echo: 'Echo out', wash: 'Reverb wash', brake: 'Tape stop', cut: 'Cut', fade: 'Fade' }[s] || s; }
@@ -322,9 +358,9 @@ function onPanel(port) {
       case 'settings': settings = { ...settings, ...m.patch }; await chrome.storage.local.set({ settings }); publishWorld(); break;
       case 'mixNow': mixNow(m.id); break;
       case 'abort': abortMix('stopped from the console'); break;
-      case 'setNext': nextId = m.id; assignSlot(m.id); break;
+      case 'setNext': nextId = m.id; assignSlot(m.id); saveState(); break;
       case 'deck': tell(m.id, m.cmd); break;
-      case 'xfader': xfader = clamp(m.value, 0, 1); applyXfader(); break;
+      case 'xfader': xfader = clamp(m.value, 0, 1); applyXfader(); saveState(); break;
       case 'focus': { const d = decks.get(m.id); if (d) { chrome.tabs.update(d.tabId, { active: true }); chrome.tabs.get(d.tabId).then((t) => chrome.windows.update(t.windowId, { focused: true })).catch(() => {}); } break; }
       case 'sync': {
         // manual SYNC button: match this deck to the master's tempo and lock its beat

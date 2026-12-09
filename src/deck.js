@@ -15,6 +15,10 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const dbToGain = (db) => Math.pow(10, db / 20);
+  // stop any automation on an AudioParam from time t and hold its current value there. Unlike
+  // cancelScheduledValues, this also ends a value curve that is already running (new events inside a
+  // running curve throw an error).
+  const hold = (p, t) => { if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t); else { const v = p.value; p.cancelScheduledValues(t); p.setValueAtTime(v, t); } };
   const isMedia = (n) => n instanceof HTMLMediaElement;
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
 
@@ -24,10 +28,11 @@
     if (port || !alive()) return;
     try { port = chrome.runtime.connect({ name: 'deck' }); } catch { port = null; return; }
     port.onMessage.addListener((m) => deck.onCommand(m));
-    port.onDisconnect.addListener(() => { port = null; if (alive()) setTimeout(connect, 800); });
+    port.onDisconnect.addListener(() => { port = null; if (alive() && deck.el && !deck.el.paused) setTimeout(connect, 800); });
     send({ type: 'hello', top: window === window.top });
     deck.report(true);
   }
+  try { chrome.runtime.onMessage.addListener((m) => { if (m && m.type === 'ralp-ping' && deck.el) { connect(); deck.report(true); } }); } catch { /* */ }
   function send(m) { if (!port) connect(); try { port && port.postMessage(m); } catch { port = null; } }
   try {
     chrome.storage.session.get('world').then((r) => { if (r.world) world = r.world; }).catch(() => {});
@@ -37,7 +42,10 @@
   // ---------------------------------------------------------------- audio graph
   const WORKLET_URL = chrome.runtime.getURL('src/worklet.js');
 
+  // sites that encrypt their audio (DRM): routing it through Web Audio would only give silence, for good
+  const DRM_HOSTS = /(^|\.)(spotify\.com|music\.apple\.com|tidal\.com|deezer\.com|music\.amazon\.[a-z.]+|netflix\.com|primevideo\.com|disneyplus\.com|hulu\.com|max\.com|pandora\.com)$/;
   function canHijack(el) {
+    if (DRM_HOSTS.test(location.hostname)) return false;
     if (el.mediaKeys) return false; // DRM (Spotify, Netflix...): Web Audio would only hear silence
     const src = el.currentSrc || el.src;
     if (!src) return false;
@@ -46,10 +54,13 @@
     return el.crossOrigin != null; // cross-origin without CORS would play silence through Web Audio
   }
 
+  let sharedCtx = null, workletReady = null;
   async function buildGraph(el) {
-    const ctx = new AudioContext({ latencyHint: 'interactive' });
+    // one audio context per page (each context is its own audio thread)
+    if (!sharedCtx || sharedCtx.state === 'closed') sharedCtx = new AudioContext({ latencyHint: 'interactive' });
+    const ctx = sharedCtx;
     try { await Promise.race([ctx.resume(), sleep(400)]); } catch { /* ignore */ }
-    if (ctx.state !== 'running') { ctx.close(); return null; }
+    if (ctx.state !== 'running') return null;
     const G = (v = 1) => { const g = ctx.createGain(); g.gain.value = v; return g; };
     const BQ = (type, f, q = Math.SQRT1_2) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
     const g = { ctx, el };
@@ -87,7 +98,8 @@
     g.lat = 0;
     // analysis tap + pitch shifter on the audio thread
     try {
-      await ctx.audioWorklet.addModule(WORKLET_URL);
+      if (!workletReady) workletReady = ctx.audioWorklet.addModule(WORKLET_URL).catch((e) => { workletReady = null; throw e; });
+      await workletReady;
       const node = new AudioWorkletNode(ctx, 'ralp-deck', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
       g.src.disconnect(); g.src.connect(node); node.connect(g.input);
       node.port.onmessage = (e) => deck.onBlock(g, e.data.samples, e.data.frame / g.sr, e.data.lat / g.sr);
@@ -109,13 +121,14 @@
   // ---------------------------------------------------------------- deck
   const deck = {
     el: null, g: null, graphs: new WeakMap(), mode: 'none', role: 'idle', premute: false,
-    an: null, speed: 1, ourRate: 1, baseRate: 1, semis: 0, trimDb: 0, user: { fader: 1, xf: 1, eq: [1, 1, 1], filter: 0 },
+    an: null, gen: 0, speed: 1, ourRate: 1, baseRate: 1, semis: 0, trimDb: 0, user: { fader: 1, xf: 1, eq: [1, 1, 1], filter: 0 },
     tempo: null, key: null, lastTempoT: 0, lastReport: 0, follow: null, pllT: 0, pllI: 0, mediaMap: [], scanning: false,
     startLatencyMs: 40, liteBaseVol: null, liteTimer: null, rolePending: null, lastAd: false, waveAcc: [],
 
     // -------- element lifecycle
     async attach(el) {
       if (this.el !== el) {
+        if (this.el && this.el.dataset) delete this.el.dataset.ralpSoft;
         this.el = el; this.tempo = null; this.key = null; this.keyFromScan = false; this.follow = null;
         this.g = this.graphs.get(el) || null;
         this.an = this.g ? new DSP.Analyzer(this.g.sr) : null;
@@ -145,7 +158,7 @@
       if (incoming) this.setDry(0, 0);
       await this.attach(el);
       if (incoming) { this.setDry(0, 0); if (this.mode === 'lite') this.liteMute(true); }
-      else if (this.g && this.fadeInNext && world.softStop !== 'off') {
+      else if (this.g && this.fadeInNext) {
         this.resetAuto(true); this.rampDry(1, this.endFaded ? 1.6 : 0.35, 0, 0);
       }
       this.fadeInNext = false; this.endFaded = false; this.softStopping = false;
@@ -162,7 +175,7 @@
     setDry(v, sec) {
       const g = this.g; if (!g) return;
       const t = g.ctx.currentTime, p = g.dry.gain;
-      p.cancelScheduledValues(t); p.setValueAtTime(p.value, t);
+      hold(p, t);
       if (sec > 0) p.linearRampToValueAtTime(v, t + sec); else p.setValueAtTime(v, t);
     },
     // equal-power ramp of the transition fader (cos/sin), so fades don't dip or bump in loudness
@@ -170,8 +183,8 @@
       const g = this.g; if (!g) return;
       const p = g.dry.gain, t = g.ctx.currentTime + delaySec, from = fromV != null ? fromV : p.value, N = 48, a = new Float32Array(N);
       for (let i = 0; i < N; i++) { const x = i / (N - 1); const w = to > from ? Math.sin(x * Math.PI / 2) : Math.cos(x * Math.PI / 2); a[i] = to > from ? from + (to - from) * w : to + (from - to) * w; }
-      p.cancelScheduledValues(g.ctx.currentTime); p.setValueAtTime(from, g.ctx.currentTime);
-      p.setValueCurveAtTime(a, Math.max(g.ctx.currentTime + 0.005, t), Math.max(0.03, sec));
+      hold(p, g.ctx.currentTime); if (fromV != null) p.setValueAtTime(from, g.ctx.currentTime + 0.001);
+      p.setValueCurveAtTime(a, Math.max(g.ctx.currentTime + 0.006, t), Math.max(0.03, sec));
     },
     ensureVerb() {
       const g = this.g; if (!g || g.verb.buffer) return;
@@ -218,14 +231,29 @@
       if (tp && tp.confidence > 0.3) { // beat-synced echo out
         const P = tp.periodSec;
         g.delay.delayTime.setValueAtTime(P * 0.75, t);
-        g.fb.gain.cancelScheduledValues(t); g.fb.gain.setValueAtTime(0.5, t);
-        g.send.gain.cancelScheduledValues(t); g.send.gain.setValueAtTime(0, t); g.send.gain.linearRampToValueAtTime(0.7, t + Math.min(P, T / 3));
-        g.aHP.frequency.cancelScheduledValues(t); g.aHP.frequency.setValueAtTime(10, t); g.aHP.frequency.exponentialRampToValueAtTime(500, t + T);
+        hold(g.fb.gain, t); g.fb.gain.setValueAtTime(0.5, t);
+        hold(g.send.gain, t); g.send.gain.setValueAtTime(0, t); g.send.gain.linearRampToValueAtTime(0.7, t + Math.min(P, T / 3));
+        hold(g.aHP.frequency, t); g.aHP.frequency.setValueAtTime(10, t); g.aHP.frequency.exponentialRampToValueAtTime(500, t + T);
       } else { // reverb wash
         this.ensureVerb();
-        g.verbSend.gain.cancelScheduledValues(t); g.verbSend.gain.setValueAtTime(0, t); g.verbSend.gain.linearRampToValueAtTime(0.8, t + T * 0.6);
+        hold(g.verbSend.gain, t); g.verbSend.gain.setValueAtTime(0, t); g.verbSend.gain.linearRampToValueAtTime(0.8, t + T * 0.6);
       }
       this.rampDry(0, T * 0.85, T * 0.1);
+    },
+    // stop all transition automation but glide the fader back up instead of jumping
+    settle() {
+      const g = this.g; if (!g) return this.resetAuto();
+      const v = g.dry.gain.value;
+      this.resetAuto(true); this.rampDry(1, 0.6, 0, v);
+    },
+    fadeOutPause(sec) {
+      const el = this.el; if (!el) return;
+      clearTimeout(this.fadePauseTimer);
+      if (this.g) this.rampDry(0, sec); else if (this.mode === 'lite') this.liteMute(true);
+      this.fadePauseTimer = setTimeout(() => {
+        el.pause();
+        setTimeout(() => { this.resetAuto(); this.liteMute(false); this.setShift(0); if (this.baseRate !== 1) this.setRate(1); this.setTrim(0); this.report(true); }, 80);
+      }, sec * 1000 + 30);
     },
     liteMute(on) {
       if (this.mode !== 'lite' || !this.el) return;
@@ -307,7 +335,7 @@
     setRate(rate, internal) {
       const el = this.el; if (!el) return;
       rate = clamp(rate, 0.5, 2.5);
-      this.ourRate = rate; this.internalRateChange = true;
+      this.ourRate = rate; if (el.playbackRate !== rate) this.internalRateChange = true;
       el.preservesPitch = this.speed === 1; // key lock (except during the fast scan)
       el.playbackRate = rate;
       if (!internal) this.baseRate = rate;
@@ -337,7 +365,7 @@
       const ctx = g.ctx, n0 = ctx.currentTime, t0 = this.epochToCtx(c.startEpoch), P = c.beatMs / 1000, T = c.beats * P;
       const params = [g.dry.gain, g.eqAuto[0].gain, g.eqAuto[1].gain, g.eqAuto[2].gain, g.aLP.frequency, g.aHP.frequency, g.send.gain, g.fb.gain, g.verbSend.gain];
       if (c.style === 'wash' && c.dir === 'out') this.ensureVerb();
-      for (const p of params) { const v = p.value; p.cancelScheduledValues(n0); p.setValueAtTime(v, n0); }
+      for (const p of params) hold(p, n0);
       const at = (p, t, v) => p.setValueAtTime(v, Math.max(n0 + 0.005, t));
       const lin = (p, t, v) => p.linearRampToValueAtTime(v, Math.max(n0 + 0.01, t));
       const ex = (p, t, v) => p.exponentialRampToValueAtTime(v, Math.max(n0 + 0.01, t));
@@ -392,7 +420,8 @@
         } else if (s === 'brake') { // tape stop over the last 2 beats, the new track drops on the one
           const bt = Math.max(n0 + 0.02, t0 - 2 * P);
           const ms = Math.max(200, (t0 - bt) * 1000);
-          setTimeout(() => { if (this.g === g) this.glideShift(this.semis - 30, ms); }, Math.max(0, (bt - ctx.currentTime) * 1000 - 10));
+          clearTimeout(this.brakeTimer);
+          this.brakeTimer = setTimeout(() => { if (this.g === g) this.glideShift(this.semis - 30, ms); }, Math.max(0, (bt - ctx.currentTime) * 1000 - 10));
           at(g.dry.gain, bt, 1); lin(g.dry.gain, t0 - 0.02, 0.25); lin(g.dry.gain, t0, 0);
         } else if (s === 'wash') { // reverb wash out with a rising high-pass
           at(g.verbSend.gain, t0, 0); lin(g.verbSend.gain, t0 + T * 0.4, 0.9);
@@ -425,23 +454,24 @@
 
     resetAuto(keepTails) {
       const g = this.g;
-      clearInterval(this.liteTimer);
+      clearInterval(this.liteTimer); clearTimeout(this.brakeTimer); clearTimeout(this.fadePauseTimer);
       if (g) {
         const t = g.ctx.currentTime;
         const neutral = [[g.dry.gain, 1], [g.eqAuto[0].gain, 1], [g.eqAuto[1].gain, 1], [g.eqAuto[2].gain, 1], [g.aLP.frequency, 20000], [g.aHP.frequency, 10], [g.send.gain, 0], [g.verbSend.gain, 0]];
-        for (const [p, v] of neutral) { p.cancelScheduledValues(t); p.setValueAtTime(v, t + 0.01); }
+        for (const [p, v] of neutral) { hold(p, t); p.setValueAtTime(v, t + 0.01); }
         // let echo repeats ring out instead of chopping them
-        g.fb.gain.cancelScheduledValues(t); g.fb.gain.setValueAtTime(g.fb.gain.value, t); g.fb.gain.linearRampToValueAtTime(0, t + (keepTails ? 0.05 : 1.5));
+        hold(g.fb.gain, t); g.fb.gain.setValueAtTime(g.fb.gain.value, t); g.fb.gain.linearRampToValueAtTime(0, t + (keepTails ? 0.05 : 1.5));
         if (this.glideActive !== false) this.setShift(this.semis);
       }
       if (this.liteBaseVol != null && this.el) { this.el.volume = this.liteBaseVol; this.liteBaseVol = null; }
     },
 
     // -------- scan the incoming track quickly (muted, 2x speed, pitch unlocked: same notes an octave up)
+    cancelled(gen) { return gen !== this.gen; },
     async scan() {
-      const el = this.el;
+      const el = this.el, gen = this.gen;
       if (el && !this.g) { this.premute = true; await this.attach(el); }
-      if (!el || !this.g || !this.an) return { ok: false, reason: this.mode === 'lite' ? 'This site does not let extensions hear its audio' : 'no audio' };
+      if (!el || !this.g || !this.an) return { ok: false, reason: this.mode === 'lite' ? 'This site does not let extensions hear its audio' : 'no audio', mixIn: el ? el.currentTime : 0 };
       this.scanning = true;
       try {
         if (isAd()) { toast('Waiting for the ad to finish (skip it to mix sooner)…', 0); send({ type: 'waitingAd' }); }
@@ -449,10 +479,12 @@
         toast('Reading the beat and key…', 0);
         const dur = el.duration;
         const start = el.currentTime < 4 ? 0 : el.currentTime;
-        const w1 = await this.scanWindow(start, 9);
+        const w1 = await this.scanWindow(start, 9, gen);
+        if (this.cancelled(gen)) return this.scanCancelled(el, start);
         let best = w1, w2 = null;
         if ((!w1 || !w1.tempo || w1.tempo.confidence < 0.5) && isFinite(dur) && dur > 100) {
-          w2 = await this.scanWindow(Math.min(dur - 30, Math.max(start + 25, dur * 0.3)), 9);
+          w2 = await this.scanWindow(Math.min(dur - 30, Math.max(start + 25, dur * 0.3)), 9, gen);
+          if (this.cancelled(gen)) return this.scanCancelled(el, start);
           if (w2 && w2.tempo && (!best || !best.tempo || w2.tempo.confidence > best.tempo.confidence)) best = w2;
         }
         const chroma = new Float64Array(12), bass = new Float64Array(12);
@@ -481,7 +513,12 @@
       }
     },
 
-    async scanWindow(pos, wallSec) {
+    scanCancelled(el, start) {
+      el.pause(); this.speed = 1; this.setRate(1); el.preservesPitch = true;
+      try { el.currentTime = start; } catch { /* */ }
+      return { ok: false, reason: 'cancelled', mixIn: start };
+    },
+    async scanWindow(pos, wallSec, gen) {
       const el = this.el;
       this.setDry(0, 0); this.premute = true;
       await seekTo(el, pos);
@@ -491,6 +528,7 @@
       const t0 = now();
       while (this.an.seconds() < wallSec && now() - t0 < wallSec * 3000) {
         await sleep(200);
+        if (gen != null && this.cancelled(gen)) break;
         if (isAd()) { await waitNoAd(el, 180000); await seekTo(el, pos); this.an.reset(); this.mediaMap = []; if (el.paused) await el.play().catch(() => {}); }
         if (el.ended) break;
       }
@@ -510,8 +548,10 @@
     // -------- start playing so that `mediaTime` is heard at `epoch`
     async startAt(c) {
       const el = this.el; if (!el) return;
+      const gen = this.gen;
       this.role = 'in';
       if (isAd()) await waitNoAd(el, 120000);
+      if (this.cancelled(gen)) return;
       el.pause();
       this.speed = 1;
       this.setRate(c.rate || 1);
@@ -521,11 +561,15 @@
       const lead = 0.5, rate = c.rate || 1;
       const from = Math.max(0, c.mediaTime - lead * rate);
       await seekTo(el, from);
+      if (isAd()) { send({ type: 'startFailed', reason: 'an ad started in the new tab' }); return; }
+      if (this.cancelled(gen)) return;
       const outLat = this.g ? (this.g.ctx.outputLatency || this.g.ctx.baseLatency || 0) * 1000 : 0;
       const playAt = c.epoch - ((c.mediaTime - from) / rate) * 1000 - (c.startLatencyMs != null ? c.startLatencyMs : this.startLatencyMs) - outLat;
+      if (playAt < now() - 300) { send({ type: 'startFailed', reason: 'the new tab was not ready in time' }); return; }
       await this.waitEpoch(playAt - 15);
+      if (this.cancelled(gen)) return;
       while (now() < playAt) { /* last few ms: spin for accuracy */ }
-      try { await el.play(); } catch (e) { send({ type: 'error', msg: 'Could not start the next track: ' + e.message }); return; }
+      try { await el.play(); } catch (e) { send({ type: 'startFailed', reason: 'the browser would not start the new tab (open it once)' }); return; }
       this.firstLock = true; // the phase-lock's first reading tells us how late the start was
     },
 
@@ -558,13 +602,21 @@
         case 'follow': this.follow = m.grid; if (m.reset) this.pllI = 0; break;
         case 'unfollow': this.follow = null; this.setRate(this.baseRate * (1 + this.pllI)); break;
         case 'finishOut':
+          this.gen++;
           if (this.el) this.el.pause();
           setTimeout(() => { this.resetAuto(); this.setShift(0); this.setRate(1); this.setTrim(0); this.role = 'idle'; this.follow = null; this.report(true); }, 80);
           break;
-        case 'abortIn':
-          this.resetAuto(); this.follow = null; this.role = 'idle';
-          if (this.el && m.pause) { this.el.pause(); }
+        case 'abortIn': {
+          this.gen++; this.follow = null; this.role = 'idle';
+          const el = this.el;
+          if (m.fade && el && !el.paused) { this.fadeOutPause(0.8); break; }
+          this.resetAuto(); this.setShift(0);
+          if (el && !el.paused) el.pause();
+          if (el && this.speed !== 1) { this.speed = 1; this.setRate(1); el.preservesPitch = true; }
           break;
+        }
+        case 'settle': this.settle(); break;
+        case 'fadeOutPause': this.gen++; this.role = 'idle'; this.follow = null; this.fadeOutPause(m.sec || 1); break;
         case 'resetAuto': this.resetAuto(); break;
         case 'glide': this.glide(m.rate, m.seconds); break;
         case 'user':
@@ -650,7 +702,17 @@
   }
 
   // ---------------------------------------------------------------- page events
-  document.addEventListener('play', (e) => { if (isMedia(e.target)) deck.onPlay(e.target); }, true);
+  // only audible, song-length media counts: muted autoplay clips, looping backgrounds and hover previews don't
+  const audible = (el) => !el.muted && el.volume > 0.001 && !el.loop && !(isFinite(el.duration) && el.duration < 30);
+  document.addEventListener('play', (e) => {
+    const el = e.target; if (!isMedia(el)) return;
+    if (el === deck.el || audible(el)) deck.onPlay(el);
+  }, true);
+  // a muted clip the user unmutes becomes a real track
+  document.addEventListener('volumechange', (e) => {
+    const el = e.target; if (!isMedia(el) || el === deck.el || el.paused || deck.scanning) return;
+    if (audible(el)) deck.onPlay(el);
+  }, true);
   document.addEventListener('ralpdj:softpause', (e) => { if (e.target === deck.el) deck.softPause(); }, true);
   document.addEventListener('ralpdj:softresume', (e) => { if (e.target === deck.el) deck.softResume(); }, true);
   const relay = (type) => document.addEventListener(type, (e) => {
@@ -659,7 +721,16 @@
       if (deck.internalRateChange) { deck.internalRateChange = false; return; }
       if (deck.an) deck.an.reset(); // the page changed speed itself
     }
-    if (type === 'emptied' || type === 'loadedmetadata') { if (deck.an) deck.an.reset(); deck.tempo = null; deck.key = null; }
+    if (type === 'emptied' || type === 'loadedmetadata') {
+      if (deck.an) deck.an.reset(); deck.tempo = null; deck.key = null; deck.keyFromScan = false;
+      // a new song in this element: the key shift, tempo match and loudness trim belonged to the old one
+      if (type === 'loadedmetadata' && deck.role !== 'in' && !isAd()) {
+        if (deck.semis) deck.setShift(0);
+        if (deck.trimDb) deck.setTrim(0);
+        if (deck.baseRate !== 1 && Math.abs(e.target.playbackRate - deck.baseRate) < 1e-6) deck.setRate(1);
+        deck.follow = null;
+      }
+    }
     if (type === 'pause') deck.afterRealPause();
     if (type === 'seeked' && deck.endFaded && isFinite(e.target.duration) && e.target.duration - e.target.currentTime > 5) { deck.endFaded = false; deck.fadeInNext = false; deck.resetAuto(true); }
     send({ type, ...deck.info() });
@@ -667,7 +738,7 @@
   }, true);
   ['pause', 'ended', 'seeked', 'ratechange', 'loadedmetadata', 'emptied'].forEach(relay);
   // a tab that already has a track loaded (paused) is a candidate for "up next"
-  const announce = () => { const el = document.querySelector('video, audio'); if (el && (el.currentSrc || el.src) && !deck.el) { deck.el = el; connect(); deck.report(true); } };
+  const announce = () => { const el = [...document.querySelectorAll('video, audio')].find((x) => (x.currentSrc || x.src) && !x.loop && !(isFinite(x.duration) && x.duration < 30)); if (el && !deck.el) { deck.el = el; connect(); deck.report(true); } };
   setTimeout(announce, 2500);
 
   // ---------------------------------------------------------------- tiny on-page toast

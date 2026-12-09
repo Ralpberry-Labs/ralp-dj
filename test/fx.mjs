@@ -115,6 +115,34 @@ for (const style of ['wash', 'brake']) {
 }
 await setS({ style: 'auto', beats: 32 });
 
+// ---------------------------------------------------------------- 4. muted autoplay clips are ignored
+{
+  const pA = await open(`${base}/a.html`);
+  await sleep(6000);
+  const pM = await browser.newPage();
+  await pM.goto(`${base}/b.html`);
+  await pM.evaluate(() => { const el = document.querySelector('#m'); el.muted = true; el.play(); });
+  await sleep(4000);
+  const s = await sw.evaluate(() => snapshot());
+  const a = s.decks.find((d) => d.url === pA.url());
+  check(!s.mix && a && a.playing && s.masterId === a.id, 'a muted autoplay clip in another tab does not start a mix');
+  await pM.close();
+
+// ---------------------------------------------------------------- 5. cancelling before the drop keeps the new tab silent
+  const pB = await open(`${base}/b.html`);
+  let sched = false;
+  for (let i = 0; i < 40 && !sched; i++) { await sleep(300); const m = (await sw.evaluate(() => snapshot())).mix; sched = !!(m && m.phase === 'scheduled'); }
+  check(sched, 'mix got scheduled');
+  await sw.evaluate(() => abortMix('test'));
+  await sleep(5000);
+  const s2 = await sw.evaluate(() => snapshot());
+  const a2 = s2.decks.find((d) => d.url === pA.url()), b2 = s2.decks.find((d) => d.url === pB.url());
+  check(!s2.mix && a2 && a2.playing && b2 && !b2.playing, `cancel before the drop: old track keeps playing, new tab stays paused (B ${b2 && b2.playing ? 'playing!' : 'paused'})`);
+  const lv = Math.max(...(await levels(pA, 1500)).map((x) => x.lvl));
+  check(lv > 0.1, `old track is back at full level (${lv.toFixed(2)})`);
+  await pA.close(); await pB.close();
+}
+
 await browser.close(); server.close();
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

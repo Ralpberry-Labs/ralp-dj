@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ralp DJ",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Mixes from the song in one tab into the next like a DJ: beat-matched, key-matched, EQ blends and filter sweeps.",
   "minimum_chrome_version": "116",
   "permissions": [
