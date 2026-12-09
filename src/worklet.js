@@ -9,13 +9,21 @@ class PitchShifter {
     this.size = 1 << Math.ceil(Math.log2(this.W * 2 + 8));
     this.buf = Array.from({ length: channels }, () => new Float32Array(this.size));
     this.wp = 0; this.phase = 0; this.ratio = 1; this.mix = 0; this.target = 0; this.fade = 1 / (sampleRate * 0.06);
+    this.glideN = 0; this.glideStep = 1; this.glideTo = 1; this.glideEndSemis = 0;
   }
-  setSemis(s) { this.ratio = Math.pow(2, s / 12); this.target = s === 0 ? 0 : 1; }
+  setSemis(s) { this.glideN = 0; this.ratio = Math.pow(2, s / 12); this.target = s === 0 ? 0 : 1; }
+  // smooth pitch glide (tape stop / spin-down): ratio moves exponentially to the target over `frames`
+  glide(s, frames) {
+    this.glideTo = Math.pow(2, s / 12); this.glideEndSemis = s;
+    this.glideN = Math.max(1, Math.round(frames)); this.glideStep = Math.pow(this.glideTo / this.ratio, 1 / this.glideN);
+    this.target = 1;
+  }
   latencyFrames() { return this.mix > 0.5 ? this.W / 2 : 0; }
   process(input, output, n) {
     const ch = output.length, size = this.size, mask = size - 1, W = this.W;
-    const inc = (1 - this.ratio) / W;
+    let inc = (1 - this.ratio) / W;
     for (let i = 0; i < n; i++) {
+      if (this.glideN > 0) { this.ratio *= this.glideStep; inc = (1 - this.ratio) / W; if (--this.glideN === 0) { this.ratio = this.glideTo; if (this.glideEndSemis === 0) this.target = 0; } }
       for (let c = 0; c < ch; c++) this.buf[c][this.wp] = input[c] ? input[c][i] : 0;
       if (this.mix !== this.target) this.mix = this.target > this.mix ? Math.min(1, this.mix + this.fade) : Math.max(0, this.mix - this.fade);
       if (this.mix === 0) {
@@ -44,7 +52,11 @@ class RalpDeckProcessor extends AudioWorkletProcessor {
     super();
     this.block = new Float32Array(2048); this.fill = 0; this.blockFrame = 0;
     this.shifter = new PitchShifter(2, sampleRate);
-    this.port.onmessage = (e) => { if (e.data && e.data.type === 'shift') this.shifter.setSemis(e.data.semis); };
+    this.port.onmessage = (e) => {
+      const d = e.data || {};
+      if (d.type === 'shift') this.shifter.setSemis(d.semis);
+      if (d.type === 'glide') this.shifter.glide(d.semis, (d.ms / 1000) * sampleRate);
+    };
   }
   process(inputs, outputs) {
     const input = inputs[0], output = outputs[0];

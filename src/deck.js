@@ -76,6 +76,9 @@
     g.aHP.connect(g.send); g.send.connect(g.delay); g.delay.connect(g.fbHP); g.fbHP.connect(g.fb); g.fb.connect(g.delay);
     g.mix = G(1);
     g.aHP.connect(g.dry); g.dry.connect(g.mix); g.delay.connect(g.mix);
+    // reverb (for wash-outs): send -> convolver (impulse made on first use) -> damped return
+    g.verbSend = G(0); g.verb = ctx.createConvolver(); g.verbLP = BQ('lowpass', 6000); g.verbRet = G(0.9);
+    g.aHP.connect(g.verbSend); g.verbSend.connect(g.verb); g.verb.connect(g.verbLP); g.verbLP.connect(g.verbRet); g.verbRet.connect(g.mix);
     g.fader = G(1); g.xf = G(1); g.trim = G(1);
     g.mix.connect(g.fader); g.fader.connect(g.xf); g.xf.connect(g.trim);
     g.meter = ctx.createAnalyser(); g.meter.fftSize = 512; g.meterBuf = new Float32Array(512);
@@ -142,6 +145,10 @@
       if (incoming) this.setDry(0, 0);
       await this.attach(el);
       if (incoming) { this.setDry(0, 0); if (this.mode === 'lite') this.liteMute(true); }
+      else if (this.g && this.fadeInNext && world.softStop !== 'off') {
+        this.resetAuto(true); this.rampDry(1, this.endFaded ? 1.6 : 0.35, 0, 0);
+      }
+      this.fadeInNext = false; this.endFaded = false; this.softStopping = false;
       send({ type: 'play', incoming, ...this.info() });
       if (incoming) {
         // failsafe: if the conductor never answers, play normally
@@ -157,6 +164,68 @@
       const t = g.ctx.currentTime, p = g.dry.gain;
       p.cancelScheduledValues(t); p.setValueAtTime(p.value, t);
       if (sec > 0) p.linearRampToValueAtTime(v, t + sec); else p.setValueAtTime(v, t);
+    },
+    // equal-power ramp of the transition fader (cos/sin), so fades don't dip or bump in loudness
+    rampDry(to, sec, delaySec = 0, fromV) {
+      const g = this.g; if (!g) return;
+      const p = g.dry.gain, t = g.ctx.currentTime + delaySec, from = fromV != null ? fromV : p.value, N = 48, a = new Float32Array(N);
+      for (let i = 0; i < N; i++) { const x = i / (N - 1); const w = to > from ? Math.sin(x * Math.PI / 2) : Math.cos(x * Math.PI / 2); a[i] = to > from ? from + (to - from) * w : to + (from - to) * w; }
+      p.cancelScheduledValues(g.ctx.currentTime); p.setValueAtTime(from, g.ctx.currentTime);
+      p.setValueCurveAtTime(a, Math.max(g.ctx.currentTime + 0.005, t), Math.max(0.03, sec));
+    },
+    ensureVerb() {
+      const g = this.g; if (!g || g.verb.buffer) return;
+      const sr = g.sr, len = Math.round(sr * 2.8), b = g.ctx.createBuffer(2, len, sr);
+      for (let c = 0; c < 2; c++) {
+        const d = b.getChannelData(c); let lp = 0;
+        for (let i = 0; i < len; i++) {
+          const t = i / sr, damp = 0.2 + 0.75 * Math.min(1, t / 2.2); // later reflections get darker
+          lp += (1 - damp) * ((Math.random() * 2 - 1) - lp);
+          d[i] = t < 0.012 ? 0 : lp * Math.exp(-t * 2.6) * 0.5;
+        }
+      }
+      g.verb.buffer = b;
+    },
+    glideShift(semis, ms) { const g = this.g; if (g && g.worklet) g.worklet.port.postMessage({ type: 'glide', semis, ms }); },
+
+    // -------- smooth stop / start (what a DJ does instead of a dead stop)
+    softPause() {
+      const g = this.g, ms = +(this.el && this.el.dataset.ralpSoft) || 600; if (!g) return;
+      this.softStopping = true;
+      if (world.softStop === 'tape' && g.worklet) { this.glideShift(this.semis - 30, ms); this.rampDry(0, ms / 1000 * 0.95); }
+      else this.rampDry(0, ms / 1000);
+    },
+    softResume() {
+      this.softStopping = false;
+      this.setShift(this.semis); this.rampDry(1, 0.15);
+    },
+    afterRealPause() {
+      if (!this.softStopping) return;
+      this.softStopping = false;
+      this.setShift(this.semis);
+      this.fadeInNext = true; // next play comes back in smoothly
+    },
+    // same-tab song changes (playlists, autoplay): echo/wash the ending, fade the next song in
+    endFadeCheck() {
+      const el = this.el, g = this.g;
+      if (!g || this.endFaded || !world.trackFade || world.mixing || this.role === 'in' || this.role === 'out' || this.scanning || this.premute) return;
+      if (world.masterId && world.masterId !== myId) return;
+      const dur = el.duration; if (!isFinite(dur) || dur < 45 || isAd() || el.loop) return;
+      const left = (dur - el.currentTime) / (el.playbackRate || 1);
+      if (left > 4.2 || left < 0.4) return;
+      this.endFaded = true; this.fadeInNext = true;
+      const ctx = g.ctx, t = ctx.currentTime, tp = this.tempo, T = Math.max(0.5, left - 0.15);
+      if (tp && tp.confidence > 0.3) { // beat-synced echo out
+        const P = tp.periodSec;
+        g.delay.delayTime.setValueAtTime(P * 0.75, t);
+        g.fb.gain.cancelScheduledValues(t); g.fb.gain.setValueAtTime(0.5, t);
+        g.send.gain.cancelScheduledValues(t); g.send.gain.setValueAtTime(0, t); g.send.gain.linearRampToValueAtTime(0.7, t + Math.min(P, T / 3));
+        g.aHP.frequency.cancelScheduledValues(t); g.aHP.frequency.setValueAtTime(10, t); g.aHP.frequency.exponentialRampToValueAtTime(500, t + T);
+      } else { // reverb wash
+        this.ensureVerb();
+        g.verbSend.gain.cancelScheduledValues(t); g.verbSend.gain.setValueAtTime(0, t); g.verbSend.gain.linearRampToValueAtTime(0.8, t + T * 0.6);
+      }
+      this.rampDry(0, T * 0.85, T * 0.1);
     },
     liteMute(on) {
       if (this.mode !== 'lite' || !this.el) return;
@@ -200,6 +269,7 @@
         const k = this.an.key(); if (k && (!this.keyFromScan || this.an.chromaFrames > 180)) { this.key = k; this.keyFromScan = false; }
       }
       if (this.follow && ct - this.pllT > 0.5) { this.pllT = ct; this.pll(); }
+      this.endFadeCheck();
       const w = this.an.takeWave();
       for (let i = 0; i < w.length; i += 3) { const a = w[i], b = w[i + 1] || a, c = w[i + 2] || a; this.waveAcc.push([Math.max(a[0], b[0], c[0]), Math.max(a[1], b[1], c[1]), Math.max(a[2], b[2], c[2])]); }
       if (this.waveAcc.length > 120) this.waveAcc.splice(0, this.waveAcc.length - 120);
@@ -265,7 +335,8 @@
       const g = this.g;
       if (!g) return this.automateLite(c);
       const ctx = g.ctx, n0 = ctx.currentTime, t0 = this.epochToCtx(c.startEpoch), P = c.beatMs / 1000, T = c.beats * P;
-      const params = [g.dry.gain, g.eqAuto[0].gain, g.eqAuto[1].gain, g.eqAuto[2].gain, g.aLP.frequency, g.aHP.frequency, g.send.gain, g.fb.gain];
+      const params = [g.dry.gain, g.eqAuto[0].gain, g.eqAuto[1].gain, g.eqAuto[2].gain, g.aLP.frequency, g.aHP.frequency, g.send.gain, g.fb.gain, g.verbSend.gain];
+      if (c.style === 'wash' && c.dir === 'out') this.ensureVerb();
       for (const p of params) { const v = p.value; p.cancelScheduledValues(n0); p.setValueAtTime(v, n0); }
       const at = (p, t, v) => p.setValueAtTime(v, Math.max(n0 + 0.005, t));
       const lin = (p, t, v) => p.linearRampToValueAtTime(v, Math.max(n0 + 0.01, t));
@@ -291,8 +362,11 @@
           at(lo, t0, 0); at(lo, swap - 0.015, 0); lin(lo, swap, 1);
         } else if (s === 'echo') {
           at(g.dry.gain, t0 + 4 * P - 0.006, 0); lin(g.dry.gain, t0 + 4 * P, 1);
-        } else if (s === 'cut') {
+        } else if (s === 'cut' || s === 'brake') {
           at(g.dry.gain, t0 - 0.006, 0); lin(g.dry.gain, t0, 1);
+        } else if (s === 'wash') { // comes in under the other track's reverb tail
+          at(g.dry.gain, t0 - 0.002, 0); curve(g.dry.gain, t0 + T * 0.25, T * 0.6, true);
+          at(g.aLP.frequency, t0, 900); ex(g.aLP.frequency, t0 + T * 0.85, 20000);
         } else { // fade
           at(g.dry.gain, t0 - 0.002, 0); curve(g.dry.gain, t0, T, true);
         }
@@ -315,6 +389,15 @@
           at(g.fb.gain, t0 + 10 * P, 0.55); lin(g.fb.gain, t0 + 12 * P, 0);
         } else if (s === 'cut') {
           at(g.dry.gain, t0 - 0.008, 1); lin(g.dry.gain, t0, 0);
+        } else if (s === 'brake') { // tape stop over the last 2 beats, the new track drops on the one
+          const bt = Math.max(n0 + 0.02, t0 - 2 * P);
+          const ms = Math.max(200, (t0 - bt) * 1000);
+          setTimeout(() => { if (this.g === g) this.glideShift(this.semis - 30, ms); }, Math.max(0, (bt - ctx.currentTime) * 1000 - 10));
+          at(g.dry.gain, bt, 1); lin(g.dry.gain, t0 - 0.02, 0.25); lin(g.dry.gain, t0, 0);
+        } else if (s === 'wash') { // reverb wash out with a rising high-pass
+          at(g.verbSend.gain, t0, 0); lin(g.verbSend.gain, t0 + T * 0.4, 0.9);
+          at(g.aHP.frequency, t0, 10); ex(g.aHP.frequency, t0 + T * 0.7, 700);
+          curve(g.dry.gain, t0 + T * 0.1, T * 0.55, false);
         } else {
           curve(g.dry.gain, t0, T, false);
         }
@@ -340,13 +423,16 @@
       }, 40);
     },
 
-    resetAuto() {
+    resetAuto(keepTails) {
       const g = this.g;
       clearInterval(this.liteTimer);
       if (g) {
         const t = g.ctx.currentTime;
-        const neutral = [[g.dry.gain, 1], [g.eqAuto[0].gain, 1], [g.eqAuto[1].gain, 1], [g.eqAuto[2].gain, 1], [g.aLP.frequency, 20000], [g.aHP.frequency, 10], [g.send.gain, 0], [g.fb.gain, 0]];
+        const neutral = [[g.dry.gain, 1], [g.eqAuto[0].gain, 1], [g.eqAuto[1].gain, 1], [g.eqAuto[2].gain, 1], [g.aLP.frequency, 20000], [g.aHP.frequency, 10], [g.send.gain, 0], [g.verbSend.gain, 0]];
         for (const [p, v] of neutral) { p.cancelScheduledValues(t); p.setValueAtTime(v, t + 0.01); }
+        // let echo repeats ring out instead of chopping them
+        g.fb.gain.cancelScheduledValues(t); g.fb.gain.setValueAtTime(g.fb.gain.value, t); g.fb.gain.linearRampToValueAtTime(0, t + (keepTails ? 0.05 : 1.5));
+        if (this.glideActive !== false) this.setShift(this.semis);
       }
       if (this.liteBaseVol != null && this.el) { this.el.volume = this.liteBaseVol; this.liteBaseVol = null; }
     },
@@ -517,8 +603,15 @@
       return { title: title || location.hostname, artist: md && md.artist || '', art, url: location.href, host: location.hostname, duration: el ? el.duration : null };
     },
 
+    softMark() {
+      const el = this.el; if (!el) return;
+      const on = this.mode === 'full' && world.softStop && world.softStop !== 'off' && !this.scanning && this.role !== 'in' && !world.mixing && !el.paused && !isAd();
+      const v = on ? (world.softStop === 'tape' ? '900' : '600') : '';
+      if ((el.dataset.ralpSoft || '') !== v) { if (v) el.dataset.ralpSoft = v; else delete el.dataset.ralpSoft; }
+    },
     report(force) {
       const el = this.el; if (!el) return;
+      this.softMark();
       if (!force && now() - this.lastReport < 140) return;
       this.lastReport = now();
       let level = 0;
@@ -558,6 +651,8 @@
 
   // ---------------------------------------------------------------- page events
   document.addEventListener('play', (e) => { if (isMedia(e.target)) deck.onPlay(e.target); }, true);
+  document.addEventListener('ralpdj:softpause', (e) => { if (e.target === deck.el) deck.softPause(); }, true);
+  document.addEventListener('ralpdj:softresume', (e) => { if (e.target === deck.el) deck.softResume(); }, true);
   const relay = (type) => document.addEventListener(type, (e) => {
     if (!isMedia(e.target) || e.target !== deck.el || deck.scanning) return;
     if (type === 'ratechange') {
@@ -565,6 +660,8 @@
       if (deck.an) deck.an.reset(); // the page changed speed itself
     }
     if (type === 'emptied' || type === 'loadedmetadata') { if (deck.an) deck.an.reset(); deck.tempo = null; deck.key = null; }
+    if (type === 'pause') deck.afterRealPause();
+    if (type === 'seeked' && deck.endFaded && isFinite(e.target.duration) && e.target.duration - e.target.currentTime > 5) { deck.endFaded = false; deck.fadeInNext = false; deck.resetAuto(true); }
     send({ type, ...deck.info() });
     deck.report(true);
   }, true);

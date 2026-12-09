@@ -9,8 +9,11 @@ const DSP = self.RalpDSP;
 const DEFAULTS = {
   autoMix: true,      // a new track starting in another tab mixes in instead of playing over
   autoNext: true,     // near the end of a track, mix into the next loaded tab
-  style: 'auto',      // auto | blend | filter | echo | cut | fade
-  beats: 16,          // transition length in beats
+  style: 'auto',      // auto | blend | filter | echo | wash | brake | cut | fade
+  beats: 32,          // transition length in beats (8 bars, a typical DJ blend)
+  softStop: 'fade',   // pausing the live track: off | fade | tape (tape stop)
+  trackFade: true,    // song changes inside one tab (playlists, autoplay): echo/wash out, fade the next in
+  v: 2,
   keyMatch: true,     // shift the incoming track ±1-2 semitones when keys clash
   maxTempo: 0.08,     // largest tempo change allowed for beat-matching (8%)
   levelMatch: true,   // match loudness of the incoming track
@@ -18,7 +21,7 @@ const DEFAULTS = {
   toasts: true,
 };
 let settings = { ...DEFAULTS }, startLat = {};
-const ready = chrome.storage.local.get(['settings', 'startLat']).then((r) => { settings = { ...DEFAULTS, ...(r.settings || {}) }; startLat = r.startLat || {}; });
+const ready = chrome.storage.local.get(['settings', 'startLat']).then((r) => { settings = { ...DEFAULTS, ...(r.settings || {}) }; if (!(settings.v >= 2)) { settings.beats = DEFAULTS.beats; settings.v = 2; } startLat = r.startLat || {}; });
 
 const decks = new Map();   // id -> { id, tabId, frameId, port, st, seen, loadedAt }
 const panels = new Set();
@@ -34,7 +37,7 @@ chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() 
 // ------------------------------------------------------------------ world state shared with decks
 function world() {
   const m = masterId && decks.get(masterId);
-  return { masterId, masterPlaying: !!(m && m.st && m.st.playing), autoMix: settings.autoMix };
+  return { masterId, masterPlaying: !!(m && m.st && m.st.playing), autoMix: settings.autoMix, softStop: settings.softStop, trackFade: settings.trackFade, mixing: !!mix };
 }
 let lastWorld = '';
 function publishWorld() {
@@ -169,14 +172,18 @@ function planMix(A, scan) {
   const harmonic = out.compat.kind !== 'clash';
   // style
   let s = settings.style;
-  if (s === 'auto') s = out.sync ? (harmonic ? 'blend' : 'filter') : (aBeat ? 'echo' : 'fade');
-  if (!out.sync && (s === 'blend' || s === 'filter' || s === 'cut')) s = aBeat ? 'echo' : 'fade';
-  if (s === 'echo' && !aBeat) s = 'fade';
+  // auto, like a DJ: in sync -> EQ blend (or a filter sweep to hide a key clash); out of sync -> echo out on the
+  // beat; no steady beat to work with (ballads, ambient) -> reverb wash
+  if (s === 'auto') s = out.sync ? (harmonic ? 'blend' : 'filter') : (aBeat ? 'echo' : 'wash');
+  if (!out.sync && (s === 'blend' || s === 'filter')) s = aBeat ? 'echo' : 'wash';
+  if ((s === 'echo' || s === 'brake' || s === 'cut') && !aBeat) s = 'wash';
   out.style = s;
   out.beatMs = aBeat ? Ag.periodMs : 1000;
-  if (s === 'fade') { out.beats = 8; out.beatMs = 1000; }
+  if (s === 'fade' || (s === 'wash' && !aBeat)) { out.beats = s === 'wash' ? 9 : 8; out.beatMs = 1000; }
+  if (s === 'wash' && aBeat) out.beats = 16;
   if (s === 'echo') out.beats = 12;
   if (s === 'cut') out.beats = 1;
+  if (s === 'brake') out.beats = 4;
   // level match
   if (settings.levelMatch && A.loudDb != null && scan && scan.loudDb != null) out.trimDb = clamp(A.loudDb + (A.trimDb || 0) - scan.loudDb, -6, 6);
   return out;
@@ -184,7 +191,7 @@ function planMix(A, scan) {
 
 async function startMix(outId, inId, trigger) {
   const my = { outId, inId, phase: 'scan', trigger, timers: [], aborted: false, startedAt: now() };
-  mix = my; nextId = inId; assignSlot(inId); assignSlot(outId);
+  mix = my; nextId = inId; assignSlot(inId); assignSlot(outId); publishWorld();
   tell(inId, { type: 'role', role: 'in' });
   toast(inId, 'Reading the beat and key…', 0);
   pushPanels(true);
@@ -196,7 +203,7 @@ async function startMix(outId, inId, trigger) {
   my.scan = scan;
   // playing track stopped meanwhile: just start the new one
   if (!Ad || !Ad.st || !Ad.st.playing) {
-    mix = null; setMaster(inId);
+    mix = null; publishWorld(); setMaster(inId);
     tell(inId, { type: 'transport', action: 'play' });
     return;
   }
@@ -239,7 +246,7 @@ function finishMix(my) {
   my.ending = true;
   tell(my.outId, { type: 'finishOut' });
   tell(my.inId, { type: 'unfollow' });
-  mix = null;
+  mix = null; publishWorld();
   setMaster(my.inId);
   if (settings.returnTempo && my.plan && my.plan.rate !== 1) tell(my.inId, { type: 'glide', rate: 1, seconds: 30 });
   const p = my.plan, s = my.scan;
@@ -249,14 +256,14 @@ function finishMix(my) {
 
 function abortMix(reason, quiet) {
   const my = mix; if (!my) return;
-  my.aborted = true; my.timers.forEach(clearTimeout); mix = null;
+  my.aborted = true; my.timers.forEach(clearTimeout); mix = null; publishWorld();
   tell(my.outId, { type: 'resetAuto' });
   tell(my.inId, { type: 'abortIn', pause: my.phase !== 'mixing' });
   if (!quiet) toast(my.inId, `Mix cancelled: ${reason}.`, 3000);
   pushPanels(true);
 }
 
-function styleName(s) { return { blend: 'EQ blend', filter: 'Filter sweep', echo: 'Echo out', cut: 'Cut', fade: 'Fade' }[s] || s; }
+function styleName(s) { return { blend: 'EQ blend', filter: 'Filter sweep', echo: 'Echo out', wash: 'Reverb wash', brake: 'Tape stop', cut: 'Cut', fade: 'Fade' }[s] || s; }
 
 function onMasterStatus(d) {
   const st = d.st;

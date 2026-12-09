@@ -72,7 +72,7 @@
     el.onchange = () => send({ type: 'settings', patch: { [key]: el.type === 'checkbox' ? el.checked : conv(el.value) } });
   };
   setting('#autoMix', 'autoMix'); setting('#autoNext', 'autoNext'); setting('#keyMatch', 'keyMatch'); setting('#levelMatch', 'levelMatch');
-  setting('#returnTempo', 'returnTempo'); setting('#toasts', 'toasts'); setting('#style', 'style'); setting('#beats', 'beats', Number); setting('#maxTempo', 'maxTempo', Number);
+  setting('#returnTempo', 'returnTempo'); setting('#toasts', 'toasts'); setting('#style', 'style'); setting('#beats', 'beats', Number); setting('#maxTempo', 'maxTempo', Number); setting('#softStop', 'softStop'); setting('#trackFade', 'trackFade');
 
   // ------------------------------------------------------------ state
   function deckState(id) { return S && id && S.decks.find((d) => d.id === id); }
@@ -91,7 +91,8 @@
     if (m.type !== 'state') return;
     S = m;
     const st = m.settings;
-    for (const [id, key] of [['#autoMix', 'autoMix'], ['#autoNext', 'autoNext'], ['#keyMatch', 'keyMatch'], ['#levelMatch', 'levelMatch'], ['#returnTempo', 'returnTempo'], ['#toasts', 'toasts']]) $(id).checked = !!st[key];
+    for (const [id, key] of [['#autoMix', 'autoMix'], ['#autoNext', 'autoNext'], ['#keyMatch', 'keyMatch'], ['#levelMatch', 'levelMatch'], ['#returnTempo', 'returnTempo'], ['#toasts', 'toasts'], ['#trackFade', 'trackFade']]) $(id).checked = !!st[key];
+    if (document.activeElement !== $('#softStop')) $('#softStop').value = st.softStop || 'fade';
     if (document.activeElement !== $('#style')) $('#style').value = st.style;
     if (document.activeElement !== $('#beats')) $('#beats').value = String(st.beats);
     if (document.activeElement !== $('#maxTempo')) $('#maxTempo').value = String(st.maxTempo);
@@ -172,7 +173,7 @@
       if (mix.phase === 'scan') announce(ins && ins.ad ? `Waiting for the ad in ${name} to finish (skip it to mix sooner)…` : `Reading beat and key of ${name}…`);
       else {
         const p = mix.plan, sBeat = Math.max(0, Math.round((mix.startEpoch - now()) / 1000));
-        const label = { blend: 'EQ blend', filter: 'Filter sweep', echo: 'Echo out', cut: 'Cut', fade: 'Fade' }[p.style];
+        const label = { blend: 'EQ blend', filter: 'Filter sweep', echo: 'Echo out', wash: 'Reverb wash', brake: 'Tape stop', cut: 'Cut', fade: 'Fade' }[p.style];
         const extra = [p.sync ? `beat-matched ${((p.rate - 1) * 100 >= 0 ? '+' : '')}${((p.rate - 1) * 100).toFixed(1)}%` : 'no beat-match', p.semis ? `key ${p.semis > 0 ? '+' : ''}${p.semis}` : null, ...(p.notes || [])].filter(Boolean).join(' · ');
         announce(mix.phase === 'mixing' || now() >= mix.startEpoch ? `${label} into ${name}. ${extra}` : `${label} into ${name} in ${sBeat}s. ${extra}`);
       }

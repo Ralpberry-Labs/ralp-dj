@@ -33,7 +33,9 @@ Ralp DJ puts a DJ between your tabs. No uploads, no accounts, no servers: all th
 - 🎹 **Musical key detection.** Chromagram plus Krumhansl-Kessler / Temperley profiles, shown as Camelot codes (8A, 5B…).
 - 🎡 **Harmonic mixing on the Camelot wheel.** These mix as-is: the same key, ±1 step, or relative major/minor (C minor ↔ E♭ major). A clashing track is pitch-shifted ±1–2 semitones so it fits.
 - 🔒 **Beat-locked across tabs.** A shared clock plus a phase-locked loop keeps the two tracks typically within 10–15 ms.
-- 🎛️ **Real DJ transitions.** EQ blend with bass swap, filter sweep, echo out, cut on the one, or fade, over 2–16 bars, all sample-accurate.
+- 🎛️ **Real DJ transitions.** EQ blend with bass swap, filter sweep, echo out, reverb wash, tape stop, cut on the one, or fade, over 2–16 bars (8 by default), all sample-accurate with equal-power curves.
+- ⏯️ **No dead stops.** Pausing the live song fades it out or tape-stops it, and resuming brings it back in smoothly.
+- 📃 **Smooth playlists.** When a song changes inside one tab (YouTube autoplay, playlists, SoundCloud), the ending echoes or washes out and the next song fades in.
 - 🔊 **Loudness matching** (±6 dB).
 - ⏭️ **Auto next.** When a song nears its end, it mixes into the tab you cued.
 - 🕹️ **A full DJ console** in the side panel: two decks with waveforms and beat grids, 3-band kill EQ, filter, channel faders, crossfader, tempo fader, SYNC, nudge, key ♭/♯ and seek.
@@ -77,7 +79,7 @@ Other ways to mix:
 | **Tempo match** | The new track's rate is set to the playing track's tempo, with key lock on. If that needs more than ±8%, it does an echo-out instead, like a DJ would. |
 | **Start** | The new track's first downbeat lands on the playing track's next downbeat. The clocks are shared across tabs and driven by the audio clock, so background tabs stay on time. |
 | **Beat lock** | A phase-locked loop nudges the new deck's rate to follow the other deck's beat grid. Typical lock: under 10–15 ms. |
-| **Transition** | Sample-accurate Web Audio automation. EQ blend: B comes in with its bass killed, the basses swap on the halfway downbeat, and A fades out. Then A is paused. |
+| **Transition** | Sample-accurate Web Audio automation. EQ blend: B comes in with its bass killed, the basses swap on the halfway downbeat, and A fades out. Auto picks EQ blend when in sync and in key, filter sweep to hide a key clash, echo out on the beat when tempos are too far apart, and reverb wash when there's no steady beat. Then A is paused. |
 | **Level** | The new track's loudness is matched to the playing one (±6 dB). |
 
 **Architecture:**
@@ -131,6 +133,7 @@ npm run demo
 
 - `npm test` runs the DSP checks on synthetic songs with known answers.
 - `npm run e2e` runs real Chrome (muted) with two tabs and prints the measured beat alignment.
+- `npm run fx` checks soft stops, tape stops, same-tab song changes, and wash and tape-stop transitions.
 - `npm run demo` records the console during a mix.
 
 Pull requests are welcome! Good first areas: key detection, more transition styles, cue points, a Firefox port.

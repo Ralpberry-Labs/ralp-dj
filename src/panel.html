@@ -41,6 +41,8 @@
           <option value="blend">EQ blend (bass swap)</option>
           <option value="filter">Filter sweep</option>
           <option value="echo">Echo out</option>
+          <option value="wash">Reverb wash</option>
+          <option value="brake">Tape stop</option>
           <option value="cut">Cut on the one</option>
           <option value="fade">Plain fade</option>
         </select>
@@ -71,7 +73,11 @@
     <label class="switch"><input type="checkbox" id="keyMatch"><span class="slider" aria-hidden="true"></span><span class="lbl">Key match (shift ±1–2 semitones on clashes)</span></label>
     <label class="switch"><input type="checkbox" id="levelMatch"><span class="slider" aria-hidden="true"></span><span class="lbl">Match loudness</span></label>
     <label class="switch"><input type="checkbox" id="returnTempo"><span class="slider" aria-hidden="true"></span><span class="lbl">Glide back to the song's own tempo after a mix</span></label>
+    <label class="switch"><input type="checkbox" id="trackFade"><span class="slider" aria-hidden="true"></span><span class="lbl">Smooth song changes inside a tab (playlists, autoplay)</span></label>
     <label class="switch"><input type="checkbox" id="toasts"><span class="slider" aria-hidden="true"></span><span class="lbl">On-page messages</span></label>
+    <label>When you pause the live song
+      <select id="softStop"><option value="fade">Quick fade out</option><option value="tape">Tape stop</option><option value="off">Stop right away</option></select>
+    </label>
     <label>Max tempo change for beat-matching
       <select id="maxTempo"><option value="0.04">±4%</option><option value="0.06">±6%</option><option value="0.08">±8%</option><option value="0.12">±12%</option><option value="0.16">±16%</option></select>
     </label>
