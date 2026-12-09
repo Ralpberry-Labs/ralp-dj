@@ -2,11 +2,35 @@
   "name": "ralp-dj",
   "version": "0.1.0",
   "private": true,
-  "description": "Chrome extension that DJ-mixes from one tab's song into the next: beat-matched, key-matched.",
+  "description": "Auto-DJ Chrome extension: mixes from one browser tab's song into the next, beat-matched and key-matched (Camelot), with EQ blends.",
   "scripts": {
     "test": "node test/dsp.test.mjs",
-    "e2e": "node test/e2e.mjs"
+    "e2e": "node test/e2e.mjs",
+    "demo": "node test/demo.mjs"
   },
-  "devDependencies": { "puppeteer-core": "^24.0.0" },
-  "license": "MIT"
+  "devDependencies": {
+    "puppeteer-core": "^24.0.0"
+  },
+  "license": "MIT",
+  "keywords": [
+    "chrome-extension",
+    "dj",
+    "automix",
+    "auto-dj",
+    "beatmatching",
+    "bpm-detection",
+    "key-detection",
+    "harmonic-mixing",
+    "camelot-wheel",
+    "web-audio",
+    "audioworklet",
+    "youtube",
+    "crossfade",
+    "music"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ralpberry-Labs/ralp-dj"
+  },
+  "homepage": "https://github.com/Ralpberry-Labs/ralp-dj"
 }

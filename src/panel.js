@@ -132,7 +132,7 @@
       ui.key.style.background = `hsl(${(k.num - 1) * 30} 70% ${k.letter === 'A' ? 32 : 42}%)`;
     } else { ui.key.textContent = '—'; ui.keyName.textContent = ''; ui.key.style.background = ''; }
     const pct = ((d.rate || 1) - 1) * 100;
-    ui.tempo.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%${d.semis ? ` · key ${d.semis > 0 ? '+' : ''}${d.semis}` : ''}${d.phaseErrMs != null ? ` · lock ${d.phaseErrMs >= 0 ? '+' : ''}${Math.round(d.phaseErrMs)} ms` : ''}${d.mode === 'lite' ? ' · basic mode' : ''}`;
+    if (d.scanning) ui.tempo.textContent = 'fast-scanning (muted)…'; else ui.tempo.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%${d.semis ? ` · key ${d.semis > 0 ? '+' : ''}${d.semis}` : ''}${d.phaseErrMs != null ? ` · lock ${d.phaseErrMs >= 0 ? '+' : ''}${Math.round(d.phaseErrMs)} ms` : ''}${d.mode === 'lite' ? ' · basic mode' : ''}`;
     ui.play.textContent = d.playing ? '❚❚' : '▶'; ui.play.setAttribute('aria-label', d.playing ? 'Pause' : 'Play');
     ui.t.textContent = fmt(d.time); ui.d.textContent = fmt(d.duration);
     if (!ui.seeking) { ui.seek.max = isFinite(d.duration) ? d.duration : 1; ui.seek.value = d.time || 0; }

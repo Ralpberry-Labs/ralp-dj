@@ -2,3 +2,5 @@ node_modules
 .DS_Store
 *.zip
 test/out/
+docs/demo-raw.webm
+dist
