@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Ralp DJ",
-  "version": "0.2.1",
-  "description": "Mixes from the song in one tab into the next like a DJ: beat-matched, key-matched, EQ blends and filter sweeps.",
+  "version": "0.3.0",
+  "description": "Mixes from the song in one tab into the next like a DJ: beat- and key-matched, drop swaps, mashups, loop rolls, scratch and beat FX.",
   "minimum_chrome_version": "116",
   "permissions": [
     "sidePanel",
@@ -76,6 +76,12 @@
         "default": "Alt+Shift+A"
       },
       "description": "Turn auto-mix on or off"
+    },
+    "toggle-power": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "Switch Ralp DJ on or off (off = tabs play normally)"
     }
   }
 }

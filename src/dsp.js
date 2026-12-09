@@ -377,7 +377,92 @@
     takeWave() { const w = this.waveOut; this.waveOut = []; return w; }
   }
 
-  const api = { makeFFT, Analyzer, estimateTempo, estimateKey, makeKey, compat, bestShift, transpose, relativeOf, foldBpm, NOTE };
+  // ---------- song structure (intro / build-ups / drops / breakdowns / outro) ----------
+  // samples: [{t: media seconds, bass, mid}] (band power, any scale). grid: {downbeat, period} in media seconds.
+  // Per beat energy -> "what changes here" score over 16/8/4/2-beat windows (rises only), the way DJ software
+  // finds cue points; a drop is a big rise in bass and level, usually after a stretch with little bass (the build).
+  function analyzeStructure(samples, grid, duration) {
+    if (!samples || samples.length < 50 || !grid || !(grid.period > 0.2) || !(duration > 20)) return null;
+    const P = grid.period, first = grid.downbeat - Math.ceil(grid.downbeat / P) * P;
+    const nb = Math.floor((duration - first) / P);
+    if (nb < 48) return null;
+    const sb = new Float64Array(nb), sm = new Float64Array(nb), cnt = new Float64Array(nb);
+    for (const x of samples) { const i = Math.floor((x.t - first) / P); if (i >= 0 && i < nb) { sb[i] += x.bass; sm[i] += x.mid; cnt[i]++; } }
+    const db = (v) => 10 * Math.log10(v + 1e-10);
+    const B = new Float64Array(nb), M = new Float64Array(nb), have = [];
+    for (let i = 0; i < nb; i++) if (cnt[i]) { B[i] = db(sb[i] / cnt[i]); M[i] = db(sm[i] / cnt[i]); have.push(i); }
+    if (have.length < nb * 0.6) return null;
+    // fill gaps (stalls) from neighbours
+    for (let i = 0, j = 0; i < nb; i++) if (!cnt[i]) { while (j < have.length - 1 && have[j + 1] < i) j++; const k = have[Math.min(j, have.length - 1)]; B[i] = B[k]; M[i] = M[k]; }
+    const med = (a) => { const s = Array.from(a).sort((x, y) => x - y); return s[s.length >> 1]; };
+    const loud = (a) => { const s = Array.from(a).sort((x, y) => x - y); return s[Math.floor(s.length * 0.75)]; };
+    const refB = loud(B), refM = loud(M);
+    const E = new Float64Array(nb); for (let i = 0; i < nb; i++) E[i] = 0.6 * Math.max(B[i] - refB, -30) + 0.4 * Math.max(M[i] - refM, -30);
+    const mean = (a, i, j) => { i = Math.max(0, i); j = Math.min(nb, j); if (j <= i) return null; let s = 0; for (let k = i; k < j; k++) s += a[k]; return s / (j - i); };
+    const downIdx = Math.round((grid.downbeat - first) / P) % 4;
+    const full = (i) => mean(B, i, i + 8) > refB - 4; // bass present at about full level
+    const bars = [];
+    for (let i = downIdx; i < nb; i += 4) bars.push(i);
+    // rise score at every bar start
+    const score = new Float64Array(nb), fall = new Float64Array(nb);
+    for (const i of bars) {
+      let s = 0, f = 0;
+      for (const w of [16, 8, 4, 2]) { const a = mean(E, i - w, i), b = mean(E, i, i + w); if (a != null && b != null) { if (b > a) s += (b - a) * (w >= 8 ? 1 : 0.5); else f += (a - b) * (w >= 8 ? 1 : 0.5); } }
+      fall[i] = f;
+      const preB = mean(B, i - 16, i), postB = mean(B, i, i + 16);
+      if (preB != null && postB != null && preB < refB - 6 && postB > refB - 3) s *= 1.5; // a build without bass, then the bass hits
+      score[i] = s;
+    }
+    const maxS = Math.max(...score);
+    // drops: strong local peaks (32 beats apart at least) where the bass comes back
+    const cand = bars.filter((i) => i >= 8 && score[i] >= Math.max(6, 0.45 * maxS) && full(i)).sort((a, b) => score[b] - score[a]);
+    const drops = [];
+    for (const i of cand) if (!drops.some((d) => Math.abs(d - i) < 32)) drops.push(i);
+    drops.sort((a, b) => a - b);
+    // the beat grid's bar line can be a beat off: put each drop on the beat where the bass actually comes in
+    const dropScore = drops.map((d) => score[d]);
+    for (let k = 0; k < drops.length; k++) {
+      let best = drops[k], bj = -1e9;
+      for (let j = drops[k] - 2; j <= drops[k] + 2; j++) { if (j < 2 || j >= nb) continue; const jump = B[j] - (B[j - 1] + B[j - 2]) / 2; if (jump > bj + 0.5) { bj = jump; best = j; } }
+      drops[k] = best;
+    }
+    // build-up before each drop: the low-bass stretch just before it (at most 32 beats)
+    // build-up: the part right before a drop where the bass is gone (a DJ's build is 8-16 beats, rarely more)
+    const builds = drops.map((d) => { let s = d; while (s - 4 >= Math.max(0, d - 16) && mean(B, s - 4, s) < refB - 5) s -= 4; return s < d ? s : null; });
+    // falls into the silence at the very end don't count
+    const okFall = (i) => i + 16 <= nb && mean(E, i, i + 16) > -22;
+    const maxF = Math.max(0, ...bars.filter(okFall).map((i) => fall[i]));
+    // intro ends at the first big rise in the first 40% of the song; outro starts at the last big fall in the
+    // last 40% (fallback: where the full beat first/last runs for 16 beats)
+    let introEnd = drops.length && drops[0] <= nb * 0.4 ? drops[0] : null;
+    if (introEnd == null) for (const i of bars) { if (i > nb * 0.4) break; if (score[i] >= 0.3 * maxS && score[i] >= 6) { introEnd = i; break; } }
+    if (introEnd == null) { introEnd = 0; for (const i of bars) if (mean(B, i, i + 16) > refB - 3) { introEnd = i; break; } }
+    // outro: right after the last 8 beats at full energy, if that is in the last 40% of the song
+    let outroStart = null;
+    for (let k = bars.length - 1; k >= 0; k--) { const i = bars[k]; if (i + 4 > nb) continue; if (mean(E, i, i + 4) > -2) { if (i + 4 >= nb * 0.6 && i + 4 < nb - 8) outroStart = i + 4; break; } }
+    if (outroStart == null) for (let k = bars.length - 1; k >= 0; k--) { const i = bars[k]; if (i < nb * 0.6) break; if (okFall(i) && fall[i] >= 0.3 * maxF && fall[i] >= 6 && mean(E, i, i + 8) < mean(E, i - 16, i) - 2) { outroStart = i; break; } }
+    if (outroStart == null) { outroStart = nb; for (let k = bars.length - 1; k >= 0; k--) { const i = bars[k]; if (i + 16 <= nb && mean(B, i, i + 16) > refB - 3) { outroStart = i + 16; break; } } }
+    // breakdowns: 8+ beats of low bass between the intro and the outro
+    const breaks = [];
+    for (let i = introEnd; i < outroStart; i += 4) {
+      if (!(mean(B, i, i + 4) < refB - 6)) continue;
+      let j = i; while (j < outroStart && mean(B, j, j + 4) < refB - 6) j += 4;
+      if (j - i >= 8) breaks.push({ start: i, end: j });
+      i = j;
+    }
+    const tb = (i) => Math.round((first + i * P) * 1000) / 1000;
+    // energy per bar, 0..1, for the overview display
+    const energy = []; for (const i of bars) { const v = mean(E, i, i + 4); energy.push(Math.round(Math.max(0, Math.min(1, (v + 24) / 26)) * 100) / 100); }
+    return {
+      first: tb(0), period: P, beats: nb,
+      introEnd: tb(introEnd), outroStart: tb(Math.min(outroStart, nb)),
+      drops: drops.map((d, k) => ({ t: tb(d), beat: d, score: Math.round(dropScore[k] * 10) / 10, buildStart: builds[k] != null ? tb(builds[k]) : null })),
+      breakdowns: breaks.map((b) => ({ start: tb(b.start), end: tb(b.end) })),
+      barEnergy: energy, barStart: tb(downIdx),
+    };
+  }
+
+  const api = { makeFFT, Analyzer, analyzeStructure, estimateTempo, estimateKey, makeKey, compat, bestShift, transpose, relativeOf, foldBpm, NOTE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.RalpDSP = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

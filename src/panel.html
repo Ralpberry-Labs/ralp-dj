@@ -8,73 +8,123 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="logo" aria-hidden="true"></span><h1>RALP <b>DJ</b></h1></div>
+  <div class="brand"><span class="logo" aria-hidden="true"></span><h1>RALP <b>DJ</b></h1><span class="sub">AUTO MIXING SUITE</span></div>
+  <div class="lcd" id="mixState" role="status" aria-live="polite">Play a song in any tab.</div>
   <div class="top-actions">
-    <label class="switch" title="Mix automatically when a song starts in another tab">
-      <input type="checkbox" id="autoMix"><span class="slider" aria-hidden="true"></span><span class="lbl">Auto-mix</span>
-    </label>
-    <button id="openFull" class="ghost" title="Open the full console in a tab">⤢ Console</button>
+    <button id="autoMix" class="pill led-btn" aria-pressed="true" title="Mix automatically when a song starts in another tab (Alt+Shift+A)"><i class="led"></i>AUTO</button>
+    <button id="openFull" class="icon" title="Open the full console in a tab" aria-label="Open the full console in a tab">⤢</button>
+    <button id="power" class="icon power" aria-pressed="true" title="Ralp DJ on/off. Off = every tab plays normally (Alt+Shift+P)" aria-label="Ralp DJ on">⏻</button>
   </div>
 </header>
+<div id="offBanner" class="off-banner" hidden>Ralp DJ is off. Tabs play normally. <button id="powerOn" class="pill red">Switch on</button></div>
 
 <main id="console">
-  <section class="deck" id="deckA" data-slot="A" aria-label="Deck 1"></section>
+  <section class="plate deck" id="deckA" data-slot="A" aria-label="Deck A"></section>
 
-  <section class="mixer" aria-label="Mixer">
-    <div class="match" id="match" aria-live="polite">
-      <div class="match-row"><span class="m-label">TEMPO</span><span id="mTempo">—</span></div>
-      <div class="match-row"><span class="m-label">KEY</span><span id="mKey">—</span></div>
+  <section class="plate center" aria-label="Mixer">
+    <div class="scope-wrap">
+      <canvas id="scope" width="300" height="300" aria-hidden="true"></canvas>
+      <span class="scope-tag a" aria-hidden="true">A</span><span class="scope-tag b" aria-hidden="true">B</span>
+      <div class="scope-read">
+        <div id="mBpm" class="big">—</div><div class="unit">BPM</div>
+        <div id="mKey" class="keypill">—</div>
+        <div id="mMatch" class="match">&nbsp;</div>
+      </div>
     </div>
-    <div class="mixstate" id="mixState" role="status" aria-live="polite">Play a song in any tab.</div>
+    <div class="vu" aria-hidden="true"><div class="vu-face"><span>-20</span><span>-10</span><span>-5</span><span>0</span><span class="hot">+3</span></div><div class="needle" id="needle"></div><b>VU</b></div>
     <div class="mixbar" aria-hidden="true"><div id="mixProgress"></div></div>
-    <button id="mixBtn" class="mix">MIX</button>
-    <button id="abortBtn" class="ghost small" hidden>Cancel mix</button>
+    <div class="mixbtns">
+      <button id="mixBtn" class="pill big red">MIX</button>
+      <button id="mashBtn" class="pill big" title="Play both songs together, beat- and key-locked">MASHUP</button>
+    </div>
+    <div class="mixbtns" id="mashCtl" hidden>
+      <button id="mashKeepB" class="pill red">INTO NEW SONG</button>
+      <button id="mashKeepA" class="pill">BACK</button>
+    </div>
+    <button id="abortBtn" class="pill small" hidden>Cancel mix</button>
+    <div class="group">
+      <div class="glabel">TRANSITION</div>
+      <div class="seg" id="styleSeg" role="radiogroup" aria-label="Transition style">
+        <button data-v="auto" role="radio">AUTO</button><button data-v="drop" role="radio">DROP</button><button data-v="blend" role="radio">BLEND</button><button data-v="filter" role="radio">FILTER</button><button data-v="echo" role="radio">ECHO</button><button data-v="wash" role="radio">WASH</button><button data-v="brake" role="radio">TAPE</button><button data-v="cut" role="radio">CUT</button><button data-v="fade" role="radio">FADE</button>
+      </div>
+      <div class="seg small" id="beatsSeg" role="radiogroup" aria-label="Transition length in bars">
+        <button data-v="8" role="radio">2 BARS</button><button data-v="16" role="radio">4</button><button data-v="32" role="radio">8</button><button data-v="64" role="radio">16</button>
+      </div>
+    </div>
     <div class="xfade">
-      <span aria-hidden="true">1</span>
-      <input type="range" id="xfader" min="0" max="1" step="0.01" value="0.5" aria-label="Crossfader, left is deck 1, right is deck 2">
-      <span aria-hidden="true">2</span>
+      <span aria-hidden="true">A</span>
+      <input type="range" id="xfader" min="0" max="1" step="0.01" value="0.5" aria-label="Crossfader, left is deck A, right is deck B">
+      <span aria-hidden="true">B</span>
     </div>
-    <div class="row opts">
-      <label>Transition
-        <select id="style">
-          <option value="auto">Auto (smart)</option>
-          <option value="blend">EQ blend (bass swap)</option>
-          <option value="filter">Filter sweep</option>
-          <option value="echo">Echo out</option>
-          <option value="wash">Reverb wash</option>
-          <option value="brake">Tape stop</option>
-          <option value="cut">Cut on the one</option>
-          <option value="fade">Plain fade</option>
-        </select>
-      </label>
-      <label>Length
-        <select id="beats">
-          <option value="8">2 bars</option>
-          <option value="16">4 bars</option>
-          <option value="32">8 bars</option>
-          <option value="64">16 bars</option>
-        </select>
-      </label>
-    </div>
+    <div class="glabel center-cap">CROSSFADER</div>
   </section>
 
-  <section class="deck" id="deckB" data-slot="B" aria-label="Deck 2"></section>
+  <section class="plate deck" id="deckB" data-slot="B" aria-label="Deck B"></section>
 </main>
 
-<section class="next" aria-label="Up next">
-  <h2>Up next <small>tabs with a song loaded</small></h2>
+<section class="plate fx" aria-label="Effects">
+  <div class="fx-head">
+    <div class="glabel">FX ENGINE</div>
+    <div class="seg small" id="fxTarget" role="radiogroup" aria-label="Effects play on">
+      <button data-v="live" role="radio">LIVE DECK</button><button data-v="A" role="radio">A</button><button data-v="B" role="radio">B</button>
+    </div>
+    <span id="fxOn" class="fx-on"></span>
+    <button id="fxClear" class="pill small">ALL FX OFF</button>
+  </div>
+  <div class="fx-grid">
+    <div class="fx-col">
+      <div class="glabel">BEAT FX</div>
+      <div class="pads">
+        <button class="pad" data-fx="echo" aria-pressed="false">ECHO</button><button class="pad" data-fx="reverb" aria-pressed="false">REVERB</button><button class="pad" data-fx="flanger" aria-pressed="false">FLANGER</button><button class="pad" data-fx="phaser" aria-pressed="false">PHASER</button><button class="pad" data-fx="gate" aria-pressed="false">GATE</button>
+      </div>
+    </div>
+    <div class="fx-col">
+      <div class="glabel">ROLL <small>hold</small></div>
+      <div class="pads">
+        <button class="pad hold" data-roll="0.25">1/4</button><button class="pad hold" data-roll="0.5">1/2</button><button class="pad hold" data-roll="1">1</button><button class="pad hold" data-roll="2">2</button>
+      </div>
+    </div>
+    <div class="fx-col">
+      <div class="glabel">PERFORM</div>
+      <div class="pads">
+        <button class="pad hold red" id="scratchPad" title="Hold: baby scratches on the beat">SCRATCH</button>
+        <button class="pad red" id="buildPad" title="8-beat build-up with riser and rolls, then the drop">BUILD + DROP</button>
+        <button class="pad" id="brakePad" title="Tape stop">BRAKE</button>
+        <button class="pad" id="impactPad" title="Crash + boom">IMPACT</button>
+      </div>
+    </div>
+    <div class="fx-col">
+      <div class="glabel">VOCALS</div>
+      <div class="seg" id="vocalSeg" role="radiogroup" aria-label="Vocals">
+        <button data-v="off" role="radio">FULL</button><button data-v="inst" role="radio">NO VOX</button><button data-v="vox" role="radio">VOX ONLY</button>
+      </div>
+      <div class="glabel">DRUM MACHINE</div>
+      <div class="seg" id="drumSeg" role="radiogroup" aria-label="Drum machine">
+        <button data-v="off" role="radio">OFF</button><button data-v="four" role="radio">4/4</button><button data-v="hats" role="radio">HATS</button><button data-v="claps" role="radio">CLAPS</button><button data-v="break" role="radio">BREAK</button><button data-v="trap" role="radio">TRAP</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="plate next" aria-label="Up next">
+  <div class="glabel">UP NEXT <small>songs open in other tabs</small></div>
   <ul id="nextList"></ul>
 </section>
 
-<details class="settings">
-  <summary>Settings</summary>
+<details class="plate settings">
+  <summary>SETTINGS</summary>
   <div class="grid">
-    <label class="switch"><input type="checkbox" id="autoNext"><span class="slider" aria-hidden="true"></span><span class="lbl">Mix into the next tab when a song ends</span></label>
+    <label class="switch"><input type="checkbox" id="autoNext"><span class="slider" aria-hidden="true"></span><span class="lbl">Mix into the next song when one ends</span></label>
+    <label class="switch"><input type="checkbox" id="prep"><span class="slider" aria-hidden="true"></span><span class="lbl">Read queued songs ahead (muted, 8× speed) to find drops, intros and outros</span></label>
+    <label class="switch"><input type="checkbox" id="smartNext"><span class="slider" aria-hidden="true"></span><span class="lbl">Pick the next song by key and tempo</span></label>
     <label class="switch"><input type="checkbox" id="keyMatch"><span class="slider" aria-hidden="true"></span><span class="lbl">Key match (shift ±1–2 semitones on clashes)</span></label>
     <label class="switch"><input type="checkbox" id="levelMatch"><span class="slider" aria-hidden="true"></span><span class="lbl">Match loudness</span></label>
     <label class="switch"><input type="checkbox" id="returnTempo"><span class="slider" aria-hidden="true"></span><span class="lbl">Glide back to the song's own tempo after a mix</span></label>
     <label class="switch"><input type="checkbox" id="trackFade"><span class="slider" aria-hidden="true"></span><span class="lbl">Smooth song changes inside a tab (playlists, autoplay)</span></label>
     <label class="switch"><input type="checkbox" id="toasts"><span class="slider" aria-hidden="true"></span><span class="lbl">On-page messages</span></label>
+    <label>Mashup
+      <select id="mashupVocals"><option value="b">New song's vocals over the playing beat</option><option value="a">Playing song's vocals over the new beat</option><option value="both">Both songs full</option></select>
+    </label>
     <label>When you pause the live song
       <select id="softStop"><option value="fade">Quick fade out</option><option value="tape">Tape stop</option><option value="off">Stop right away</option></select>
     </label>
@@ -82,19 +132,21 @@
       <select id="maxTempo"><option value="0.04">±4%</option><option value="0.06">±6%</option><option value="0.08">±8%</option><option value="0.12">±12%</option><option value="0.16">±16%</option></select>
     </label>
   </div>
-  <p class="hint">Shortcuts: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> mix now · <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> auto-mix on/off</p>
+  <p class="hint">Shortcuts: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> mix now · <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> auto-mix · <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on/off. YouTube Shorts, TikTok and Instagram Reels are always left alone.</p>
 </details>
 
 <div id="notice" class="notice" role="alert" hidden></div>
 
 <template id="deckTpl">
   <div class="deck-head">
+    <span class="slot-pill"></span>
     <span class="deck-name"></span>
     <span class="badge"></span>
-    <button class="ghost small goto" title="Go to this tab">↗</button>
+    <button class="icon small ignore" aria-pressed="false" title="Ignore this tab (Ralp DJ leaves it alone)">⊘</button>
+    <button class="icon small goto" title="Go to this tab">↗</button>
   </div>
   <div class="deck-body">
-    <div class="platter" aria-hidden="true"><div class="vinyl"><div class="label"></div></div><div class="tonearm"></div></div>
+    <div class="platter" aria-hidden="true"><div class="vinyl"><div class="label"></div></div></div>
     <div class="readout">
       <div class="title"></div>
       <div class="artist"></div>
@@ -107,13 +159,19 @@
     </div>
   </div>
   <canvas class="wave" height="64" aria-hidden="true"></canvas>
+  <canvas class="overview" height="22" aria-hidden="true"></canvas>
   <div class="pos"><span class="t">0:00</span><input type="range" class="seek" min="0" max="1" step="0.1" value="0" aria-label="Position"><span class="d">0:00</span></div>
   <div class="transport">
-    <button class="play" aria-label="Play">▶</button>
-    <button class="sync" aria-pressed="false">SYNC</button>
-    <button class="nudge" data-a="-0.04" aria-label="Nudge back">◀◀</button>
-    <button class="nudge" data-a="0.04" aria-label="Nudge forward">▶▶</button>
-    <span class="keyshift"><button class="kdown" aria-label="Key down a semitone">♭</button><span class="semis">0</span><button class="kup" aria-label="Key up a semitone">♯</button></span>
+    <button class="play rnd red" aria-label="Play">▶</button>
+    <div class="stack">
+      <button class="sync pill small led-btn" aria-pressed="false"><i class="led"></i>SYNC</button>
+      <button class="prep pill small" title="Read the whole song now (muted, fast) to find its drops">PREP</button>
+    </div>
+    <div class="pitchbox">
+      <div class="pitch-lcd"><b class="pct">+0.00%</b></div>
+      <div class="pm"><button class="rnd small nudge" data-a="-0.04" aria-label="Nudge back">−</button><button class="rnd small nudge" data-a="0.04" aria-label="Nudge forward">+</button></div>
+    </div>
+    <span class="keyshift"><button class="rnd small kdown" aria-label="Key down a semitone">♭</button><span class="semis">0</span><button class="rnd small kup" aria-label="Key up a semitone">♯</button></span>
   </div>
   <div class="strip">
     <div class="knobs">

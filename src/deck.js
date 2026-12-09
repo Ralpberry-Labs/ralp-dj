@@ -20,10 +20,15 @@
   // running curve throw an error).
   const hold = (p, t) => { if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t); else { const v = p.value; p.cancelScheduledValues(t); p.setValueAtTime(v, t); } };
   const isMedia = (n) => n instanceof HTMLMediaElement;
+  // short-form video feeds are not music to mix: YouTube Shorts, TikTok, Instagram Reels
+  const shortForm = () => (/(^|\.)youtube\.com$/.test(location.hostname) && location.pathname.startsWith('/shorts')) || /(^|\.)tiktok\.com$/.test(location.hostname) || (/(^|\.)instagram\.com$/.test(location.hostname) && /^\/(reels?|stories)\//.test(location.pathname));
+  // Ralp DJ switched off, this tab ignored, or a short-form feed: leave the page alone
+  const off = () => world.enabled === false || deck.ignored || shortForm();
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
 
   // ---------------------------------------------------------------- messaging
-  let port = null, myId = null, world = { masterId: null, masterPlaying: false, autoMix: true };
+  let port = null, myId = null, world = { masterId: null, masterPlaying: false, autoMix: true }, worldKnown = false;
+  let worldWait = null; const knowWorld = () => { worldKnown = true; if (worldWait) { worldWait(); worldWait = null; } };
   function connect() {
     if (port || !alive()) return;
     try { port = chrome.runtime.connect({ name: 'deck' }); } catch { port = null; return; }
@@ -35,7 +40,7 @@
   try { chrome.runtime.onMessage.addListener((m) => { if (m && m.type === 'ralp-ping' && deck.el) { connect(); deck.report(true); } }); } catch { /* */ }
   function send(m) { if (!port) connect(); try { port && port.postMessage(m); } catch { port = null; } }
   try {
-    chrome.storage.session.get('world').then((r) => { if (r.world) world = r.world; }).catch(() => {});
+    chrome.storage.session.get('world').then((r) => { if (r.world) { world = r.world; knowWorld(); } }).catch(() => {});
     chrome.storage.session.onChanged.addListener((ch) => { if (ch.world) world = ch.world.newValue || world; });
   } catch { /* storage.session not exposed: fall back to asking the conductor */ }
 
@@ -84,16 +89,35 @@
     g.sum.connect(g.uLP); g.uLP.connect(g.uHP); g.uHP.connect(g.aLP); g.aLP.connect(g.aHP);
     // echo (for echo-out transitions): send -> delay <-> feedback(hp) -> wet
     g.send = G(0); g.delay = ctx.createDelay(4); g.delay.delayTime.value = 0.25; g.fb = G(0); g.fbHP = BQ('highpass', 250);
-    g.aHP.connect(g.send); g.send.connect(g.delay); g.delay.connect(g.fbHP); g.fbHP.connect(g.fb); g.fb.connect(g.delay);
+    g.send.connect(g.delay); g.delay.connect(g.fbHP); g.fbHP.connect(g.fb); g.fb.connect(g.delay);
     g.mix = G(1);
-    g.aHP.connect(g.dry); g.dry.connect(g.mix); g.delay.connect(g.mix);
+    // performance effects (pads on the console): flanger, phaser and a beat gate sit in line
+    g.bHP = BQ('highpass', 10, 0.9); g.aHP.connect(g.bHP); // build-up filter (separate from transitions)
+    g.fxSum = G(1); g.bHP.connect(g.fxSum);
+    g.flD = ctx.createDelay(0.05); g.flD.delayTime.value = 0.006; g.flFb = G(0.6); g.flWet = G(0);
+    g.bHP.connect(g.flD); g.flD.connect(g.flFb); g.flFb.connect(g.flD); g.flD.connect(g.flWet); g.flWet.connect(g.fxSum);
+    g.flLfo = ctx.createOscillator(); g.flLfo.frequency.value = 0.25; g.flDepth = G(0.003);
+    g.flLfo.connect(g.flDepth); g.flDepth.connect(g.flD.delayTime);
+    g.phWet = G(0); g.phLfo = ctx.createOscillator(); g.phLfo.frequency.value = 0.5; g.phDepth = G(650); g.phLfo.connect(g.phDepth);
+    { let n = g.bHP; for (let i = 0; i < 4; i++) { const ap = BQ('allpass', 900 + i * 250, 0.7); g.phDepth.connect(ap.frequency); n.connect(ap); n = ap; } n.connect(g.phWet); g.phWet.connect(g.fxSum); }
+    g.gate = G(1); g.fxSum.connect(g.gate);
+    g.post = g.gate; // everything after the effects reads from here
+    g.post.connect(g.dry); g.dry.connect(g.mix); g.delay.connect(g.mix);
+    // echo and reverb pads have their own lines so they never fight the transition automation
+    g.uSend = G(0); g.uDelay = ctx.createDelay(4); g.uDelay.delayTime.value = 0.375; g.uFb = G(0.5); g.uFbHP = BQ('highpass', 300); g.uFbLP = BQ('lowpass', 5000);
+    g.dry.connect(g.uSend); g.uSend.connect(g.uDelay); g.uDelay.connect(g.uFbHP); g.uFbHP.connect(g.uFbLP); g.uFbLP.connect(g.uFb); g.uFb.connect(g.uDelay); g.uDelay.connect(g.mix);
+    g.uVerb = G(0); g.dry.connect(g.uVerb);
     // reverb (for wash-outs): send -> convolver (impulse made on first use) -> damped return
     g.verbSend = G(0); g.verb = ctx.createConvolver(); g.verbLP = BQ('lowpass', 6000); g.verbRet = G(0.9);
-    g.aHP.connect(g.verbSend); g.verbSend.connect(g.verb); g.verb.connect(g.verbLP); g.verbLP.connect(g.verbRet); g.verbRet.connect(g.mix);
+    g.post.connect(g.send); g.post.connect(g.verbSend); g.uVerb.connect(g.verb); g.verbSend.connect(g.verb); g.verb.connect(g.verbLP); g.verbLP.connect(g.verbRet); g.verbRet.connect(g.mix);
     g.fader = G(1); g.xf = G(1); g.trim = G(1);
     g.mix.connect(g.fader); g.fader.connect(g.xf); g.xf.connect(g.trim);
     g.meter = ctx.createAnalyser(); g.meter.fftSize = 512; g.meterBuf = new Float32Array(512);
     g.trim.connect(g.meter); g.trim.connect(ctx.destination);
+    // extras that belong to the mix, not the song: build-up riser, impact, drum machine
+    g.extra = G(1); g.extra.connect(g.xf);
+    g.drumBus = G(0); g.drumBus.connect(g.xf);
+    { const len = ctx.sampleRate * 2, b = ctx.createBuffer(1, len, ctx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; g.noise = b; }
     g.sr = ctx.sampleRate;
     g.lat = 0;
     // analysis tap + pitch shifter on the audio thread
@@ -123,6 +147,7 @@
     el: null, g: null, graphs: new WeakMap(), mode: 'none', role: 'idle', premute: false,
     an: null, gen: 0, speed: 1, ourRate: 1, baseRate: 1, semis: 0, trimDb: 0, user: { fader: 1, xf: 1, eq: [1, 1, 1], filter: 0 },
     tempo: null, key: null, lastTempoT: 0, lastReport: 0, follow: null, pllT: 0, pllI: 0, mediaMap: [], scanning: false,
+    fx: { echo: false, reverb: false, flanger: false, phaser: false, gate: false }, vocal: 'off', drumPattern: 'off', rolling: 0, scratching: false, building: null, structure: null,
     startLatencyMs: 40, liteBaseVol: null, liteTimer: null, rolePending: null, lastAd: false, waveAcc: [],
 
     // -------- element lifecycle
@@ -152,7 +177,7 @@
     async onPlay(el) {
       connect();
       const amMaster = world.masterId && world.masterId === myId;
-      const incoming = world.autoMix && world.masterPlaying && !amMaster && !this.scanning && this.role !== 'in' && this.role !== 'master';
+      const incoming = !off() && world.autoMix && world.masterPlaying && !amMaster && !this.scanning && this.role !== 'in' && this.role !== 'master';
       if (this.scanning || this.role === 'in') { await this.attach(el); return; }
       this.premute = incoming;
       if (incoming) this.setDry(0, 0);
@@ -160,6 +185,9 @@
       if (incoming) { this.setDry(0, 0); if (this.mode === 'lite') this.liteMute(true); }
       else if (this.g && this.fadeInNext) {
         this.resetAuto(true); this.rampDry(1, this.endFaded ? 1.6 : 0.35, 0, 0);
+      } else if (this.g && (this.premute || this.g.dry.gain.value < 0.5) && this.role !== 'out') {
+        // left muted by a read-ahead, cue or cancelled mix: this play is the user's, so let it be heard
+        this.resetAuto(true); this.rampDry(1, 0.15, 0, this.g.dry.gain.value);
       }
       this.fadeInNext = false; this.endFaded = false; this.softStopping = false;
       send({ type: 'play', incoming, ...this.info() });
@@ -221,7 +249,7 @@
     // same-tab song changes (playlists, autoplay): echo/wash the ending, fade the next song in
     endFadeCheck() {
       const el = this.el, g = this.g;
-      if (!g || this.endFaded || !world.trackFade || world.mixing || this.role === 'in' || this.role === 'out' || this.scanning || this.premute) return;
+      if (!g || off() || this.endFaded || !world.trackFade || world.mixing || this.role === 'in' || this.role === 'out' || this.scanning || this.premute) return;
       if (world.masterId && world.masterId !== myId) return;
       const dur = el.duration; if (!isFinite(dur) || dur < 45 || isAd() || el.loop) return;
       const left = (dur - el.currentTime) / (el.playbackRate || 1);
@@ -247,13 +275,32 @@
       this.resetAuto(true); this.rampDry(1, 0.6, 0, v);
     },
     fadeOutPause(sec) {
-      const el = this.el; if (!el) return;
+      const el = this.el, gen = this.gen; if (!el) return;
       clearTimeout(this.fadePauseTimer);
+      this.clearPerf();
       if (this.g) this.rampDry(0, sec); else if (this.mode === 'lite') this.liteMute(true);
       this.fadePauseTimer = setTimeout(() => {
+        if (gen !== this.gen || this.el !== el) return; // a new mix took this deck meanwhile
         el.pause();
         setTimeout(() => { this.resetAuto(); this.liteMute(false); this.setShift(0); if (this.baseRate !== 1) this.setRate(1); this.setTrim(0); this.report(true); }, 80);
       }, sec * 1000 + 30);
+    },
+    // performance state belongs to the moment: drop it when a deck hands over or stops
+    clearPerf() {
+      if (this.g) { this.clearFx(); if (this.rolling || this.scratching) { this.rolling = 0; this.scratching = false; } this.wk({ type: 'slipOff' }); this.wk({ type: 'clearQueue' }); if (this.vocal !== 'off') this.setVocal('off'); }
+      if (this.drumPattern !== 'off') this.setDrums('off');
+      this.cancelBuild(true);
+    },
+    // back to exactly how the page would sound without Ralp DJ (power off, tab ignored)
+    neutral() {
+      this.gen++; this.role = 'idle'; this.follow = null; this.premute = false;
+      clearTimeout(this.fadePauseTimer); clearTimeout(this.rolePending);
+      this.clearPerf(); this.resetAuto(true);
+      if (this.el && this.speed !== 1) { this.speed = 1; this.el.preservesPitch = true; }
+      this.setShift(0); this.setTrim(0); if (this.el && (this.baseRate !== 1 || this.el.playbackRate !== 1) && this.ourRate !== 1) this.setRate(1);
+      this.user = { fader: 1, xf: 1, eq: [1, 1, 1], filter: 0 }; this.applyUser();
+      if (this.g) this.setDry(1, 0.05); this.liteMute(false);
+      toast('', -1); this.report(true);
     },
     liteMute(on) {
       if (this.mode !== 'lite' || !this.el) return;
@@ -282,6 +329,7 @@
       if (ad !== this.lastAd) { this.lastAd = ad; this.an.reset(); }
       if (ad) return;
       this.lat = latSec;
+      if (this.structRec) { this.recStruct(g, samples, t); return; }
       this.an.speed = this.speed;
       this.an.push(samples, t);
       // media-time mapping (used by scans): element clock vs. audio clock
@@ -298,12 +346,31 @@
       }
       if (this.follow && ct - this.pllT > 0.5) { this.pllT = ct; this.pll(); }
       this.endFadeCheck();
-      const w = this.an.takeWave();
+      const w = this.an.takeWave(); if (this.scanning) w.length = 0;
       for (let i = 0; i < w.length; i += 3) { const a = w[i], b = w[i + 1] || a, c = w[i + 2] || a; this.waveAcc.push([Math.max(a[0], b[0], c[0]), Math.max(a[1], b[1], c[1]), Math.max(a[2], b[2], c[2])]); }
       if (this.waveAcc.length > 120) this.waveAcc.splice(0, this.waveAcc.length - 120);
       if (now() - this.lastReport > 150) this.report();
     },
     ourRateActual() { return this.el ? this.el.playbackRate : 1; },
+    // whole-song scan: bass and mid energy against media time, read at high speed (band edges scaled by speed)
+    recStruct(g, samples, t) {
+      const el = this.el, sp = el.playbackRate || 1, N = 1024, sr = g.sr;
+      if (!this.sFFT) { this.sFFT = DSP.makeFFT(N); this.sMag = new Float64Array(N / 2); this.sFr = new Float64Array(N); this.sWin = new Float64Array(N); for (let i = 0; i < N; i++) this.sWin[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N); }
+      const tEnd = t + samples.length / sr, off = el.currentTime - sp * tEnd;
+      if (isFinite(el.duration) && el.currentTime > el.duration - 3 && !el.paused) el.pause(); // stop before 'ended' (autoplay would move on)
+      const M = this.sOff || (this.sOff = []);
+      if (M.length >= 5 && Math.abs(off - median(M)) > 0.35) { M.length = 0; return; } // stalled or jumped: drop this block
+      M.push(off); if (M.length > 15) M.shift();
+      if (M.length < 3) return;
+      const o = median(M), binHz = sr / N;
+      for (let h = 0; h + N <= samples.length; h += N) {
+        for (let i = 0; i < N; i++) this.sFr[i] = samples[h + i] * this.sWin[i];
+        this.sFFT(this.sFr, this.sMag);
+        let b = 0, m = 0;
+        for (let k = 1; k < N / 2; k++) { const f = k * binHz / sp, p = this.sMag[k] * this.sMag[k]; if (f >= 30 && f < 150) b += p; else if (f >= 150 && f < 2500) m += p; }
+        this.structRec.push({ t: o + sp * (t + (h + N / 2) / sr), bass: b, mid: m });
+      }
+    },
 
     grid() {
       const tp = this.tempo; if (!tp || !this.g || this.speed !== 1) return null;
@@ -334,7 +401,7 @@
 
     setRate(rate, internal) {
       const el = this.el; if (!el) return;
-      rate = clamp(rate, 0.5, 2.5);
+      rate = clamp(rate, 0.25, 16);
       this.ourRate = rate; if (el.playbackRate !== rate) this.internalRateChange = true;
       el.preservesPitch = this.speed === 1; // key lock (except during the fast scan)
       el.playbackRate = rate;
@@ -358,6 +425,134 @@
       set(g.trim.gain, dbToGain(this.trimDb));
     },
 
+    // -------- performance: effects pads, loop rolls, scratch, vocal cut, build-up + drop, drum machine
+    beatSec() { const tp = this.tempo; if (tp && tp.confidence > 0.2) return tp.periodSec; if (this.follow) return this.follow.periodMs / 1000; return 0.5; },
+    wk(m) { const g = this.g; if (g && g.worklet) { g.worklet.port.postMessage(m); return true; } return false; },
+    setFx(name, on) {
+      const g = this.g; if (!g || !(name in this.fx)) return;
+      this.fx[name] = !!on;
+      const t = g.ctx.currentTime, P = this.beatSec(), to = (p, v, tc = 0.03) => p.setTargetAtTime(v, t, tc);
+      if (name === 'echo') { if (on) g.uDelay.delayTime.setValueAtTime(clamp(P * 0.75, 0.05, 3.9), t); to(g.uSend.gain, on ? 0.55 : 0); to(g.uFb.gain, on ? 0.55 : 0.35, 0.3); }
+      else if (name === 'reverb') { if (on) this.ensureVerb(); to(g.uVerb.gain, on ? 0.5 : 0, 0.08); }
+      else if (name === 'flanger') { if (on && !g.flOn) { g.flLfo.start(); g.flOn = true; } g.flLfo.frequency.setValueAtTime(1 / clamp(P * 8, 1, 16), t); to(g.flWet.gain, on ? 0.7 : 0, 0.05); }
+      else if (name === 'phaser') { if (on && !g.phOn) { g.phLfo.start(); g.phOn = true; } g.phLfo.frequency.setValueAtTime(1 / clamp(P * 4, 0.5, 8), t); to(g.phWet.gain, on ? 0.9 : 0, 0.05); }
+      else if (name === 'gate') {
+        if (g.gateOsc) { try { g.gateOsc.stop(); } catch { /* */ } g.gateOsc.disconnect(); g.gateOsc = null; }
+        hold(g.gate.gain, t);
+        if (on) { // chop the sound on every half beat, in time with the song
+          const o = g.ctx.createOscillator(), lp = g.ctx.createBiquadFilter(), d = g.ctx.createGain();
+          o.type = 'square'; o.frequency.value = 2 / P; lp.type = 'lowpass'; lp.frequency.value = 90; d.gain.value = 0.5;
+          o.connect(lp); lp.connect(d); d.connect(g.gate.gain);
+          const gr = this.grid(); let st = t + 0.02;
+          if (gr) { const e = now(), k = Math.ceil((e + 30 - gr.anchorEpoch) / gr.periodMs); st = Math.max(st, this.epochToCtx(gr.anchorEpoch + k * gr.periodMs)); }
+          g.gate.gain.setValueAtTime(0.5, st); o.start(st); g.gateOsc = o;
+        } else g.gate.gain.setTargetAtTime(1, t, 0.01);
+      }
+      this.report(true);
+    },
+    clearFx() { for (const k of Object.keys(this.fx)) if (this.fx[k]) this.setFx(k, false); },
+    roll(beats) { // beats = 0 releases. The song keeps running underneath and comes back in time.
+      if (!beats) { this.rolling = 0; this.wk({ type: 'slipOff' }); }
+      else if (this.wk({ type: 'roll', seconds: clamp(this.beatSec() * beats, 0.02, 4) })) { this.rolling = beats; this.scratching = false; }
+      this.report(true);
+    },
+    scratch(on) {
+      if (on) { if (this.wk({ type: 'scratchPattern', beatSeconds: this.beatSec(), depth: 0.3 })) { this.scratching = true; this.rolling = 0; } }
+      else { this.scratching = false; this.wk({ type: 'slipOff' }); }
+      this.report(true);
+    },
+    setVocal(mode) { if (this.wk({ type: 'vocal', mode })) this.vocal = mode; this.report(true); },
+    // tape stop on demand: the record slows to a halt
+    brake() {
+      const el = this.el, g = this.g; if (!el || el.paused) return;
+      if (!g || !g.worklet) { el.pause(); return; }
+      const ms = clamp(this.beatSec() * 2000, 500, 1400);
+      this.softStopping = true; delete el.dataset.ralpSoft;
+      this.glideShift(this.semis - 30, ms); this.rampDry(0, ms / 1000 * 0.95);
+      clearTimeout(this.fadePauseTimer);
+      this.fadePauseTimer = setTimeout(() => { el.pause(); }, ms + 20);
+    },
+    // one-shot sounds
+    hit(kind, t, vol = 1, bus) {
+      const g = this.g; if (!g) return;
+      const ctx = g.ctx, out = bus || g.drumBus, v = ctx.createGain(); v.connect(out);
+      if (kind === 'kick' || kind === 'boom') {
+        const o = ctx.createOscillator(), len = kind === 'boom' ? 0.9 : 0.28;
+        o.frequency.setValueAtTime(kind === 'boom' ? 110 : 160, t); o.frequency.exponentialRampToValueAtTime(kind === 'boom' ? 32 : 45, t + (kind === 'boom' ? 0.5 : 0.11));
+        v.gain.setValueAtTime(0.0001, t); v.gain.linearRampToValueAtTime(vol, t + 0.003); v.gain.exponentialRampToValueAtTime(0.0008, t + len);
+        o.connect(v); o.start(t); o.stop(t + len + 0.02); o.onended = () => v.disconnect(); return o;
+      } else {
+        const n = ctx.createBufferSource(), f = ctx.createBiquadFilter(); n.buffer = g.noise; n.loop = true;
+        const spec = { hat: ['highpass', 7500, 0.045, 0.32], open: ['highpass', 6500, 0.22, 0.28], clap: ['bandpass', 1700, 0.16, 0.6], snare: ['bandpass', 2400, 0.14, 0.55], crash: ['highpass', 4200, 1.6, 0.45] }[kind] || ['highpass', 7000, 0.05, 0.3];
+        f.type = spec[0]; f.frequency.value = spec[1]; f.Q.value = kind === 'clap' ? 1.2 : 0.7;
+        v.gain.setValueAtTime(0.0001, t); v.gain.linearRampToValueAtTime(spec[3] * vol, t + 0.002); v.gain.exponentialRampToValueAtTime(0.0008, t + spec[2]);
+        n.connect(f); f.connect(v); n.start(t, Math.random()); n.stop(t + spec[2] + 0.02); n.onended = () => v.disconnect(); return n;
+      }
+    },
+    // build-up into a drop: rising filter + noise riser + rolls that halve, then everything lands on the one
+    build(beats = 8, opts = {}) {
+      const g = this.g, gr = this.grid(); if (!g) return null;
+      this.cancelBuild(true);
+      const ctx = g.ctx, P = gr ? gr.periodMs / 1000 : this.beatSec();
+      let startEpoch = now() + 250;
+      if (opts.dropEpoch) startEpoch = opts.dropEpoch - beats * P * 1000;
+      else if (gr) { const bar = 4 * gr.periodMs, k = Math.ceil((startEpoch - gr.downbeatEpoch) / bar); startEpoch = gr.downbeatEpoch + k * bar; }
+      const t0 = Math.max(ctx.currentTime + 0.03, this.epochToCtx(startEpoch)), tD = opts.dropEpoch ? this.epochToCtx(opts.dropEpoch) : t0 + beats * P, T = tD - t0;
+      if (T < 0.4) return null;
+      const hp = g.bHP.frequency; hold(hp, ctx.currentTime); hp.setValueAtTime(10, t0); hp.exponentialRampToValueAtTime(opts.keepBass ? 180 : 900, tD - 0.02); hp.setValueAtTime(10, tD);
+      const n = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), v = ctx.createGain(); n.buffer = g.noise; n.loop = true; bp.type = 'bandpass'; bp.Q.value = 1.1;
+      bp.frequency.setValueAtTime(350, t0); bp.frequency.exponentialRampToValueAtTime(7000, tD);
+      v.gain.setValueAtTime(0.0001, t0); v.gain.exponentialRampToValueAtTime(0.16, tD - 0.01); v.gain.linearRampToValueAtTime(0, tD + 0.03);
+      n.connect(bp); bp.connect(v); v.connect(g.extra); n.start(t0); n.stop(tD + 0.05); n.onended = () => v.disconnect();
+      if (g.worklet && opts.rolls !== false) {
+        const steps = beats >= 8 ? [[4, 0.5], [2, 0.25], [1, 0.125], [0.5, 0.0625]] : [[2, 0.25], [1, 0.125], [0.5, 0.0625]];
+        for (const [before, len] of steps) if (tD - before * P > ctx.currentTime + 0.05) this.wk({ type: 'roll', seconds: P * len, at: tD - before * P, tag: 'build' });
+        this.wk({ type: 'slipOff', at: tD, tag: 'build' });
+      }
+      const hits = opts.impact !== false ? [this.hit('boom', tD, 0.9, g.extra), this.hit('crash', tD, 0.8, g.extra)] : [];
+      const dropEpoch = this.ctxToEpoch(tD);
+      this.building = { dropEpoch, noise: n, hits };
+      clearTimeout(this.buildTimer); this.buildTimer = setTimeout(() => { this.building = null; this.report(true); }, Math.max(0, (tD - ctx.currentTime) * 1000 + 120));
+      this.report(true);
+      return dropEpoch;
+    },
+    cancelBuild(quiet) {
+      const g = this.g, b = this.building; clearTimeout(this.buildTimer);
+      if (!g || !b) return;
+      this.building = null;
+      for (const x of [b.noise, ...(b.hits || [])]) { try { x.stop(); } catch { /* */ } }
+      this.wk({ type: 'clearQueue', tag: 'build' }); this.wk({ type: 'slipOff' });
+      const t = g.ctx.currentTime; hold(g.bHP.frequency, t); g.bHP.frequency.setTargetAtTime(10, t, 0.05);
+      if (!quiet) this.report(true);
+    },
+    // drum machine: plays on this deck's beat grid, so it stays glued to the song
+    setDrums(pattern) {
+      this.drumPattern = pattern || 'off';
+      clearInterval(this.drumTimer); this.drumTimer = null; this.drumNext = 0;
+      if (this.g) { const t = this.g.ctx.currentTime; hold(this.g.drumBus.gain, t); this.g.drumBus.gain.setTargetAtTime(this.drumPattern === 'off' ? 0 : 0.8, t, 0.01); } // hits already scheduled go silent
+      if (this.drumPattern !== 'off') { this.drumTimer = setInterval(() => this.drumTick(), 300); this.drumTick(); }
+      this.report(true);
+    },
+    drumTick() {
+      const g = this.g, gr = this.grid(), el = this.el;
+      if (!g || !gr || gr.conf < 0.25 || !el || el.paused) { this.drumNext = 0; return; }
+      const PAT = {
+        four: { kick: [0, 4, 8, 12], hat: [2, 6, 10, 14], clap: [4, 12] },
+        hats: { hat: [0, 2, 4, 6, 8, 10, 12, 14], open: [14] },
+        claps: { clap: [4, 12] },
+        break: { kick: [0, 7, 10], snare: [4, 12], hat: [0, 2, 4, 6, 8, 10, 12, 14] },
+        trap: { kick: [0, 6, 10], clap: [8], hat: [0, 2, 3, 4, 6, 8, 10, 11, 12, 13, 14, 15] },
+      }[this.drumPattern]; if (!PAT) return;
+      const step = gr.periodMs / 4, e = now(), horizon = e + 1200;
+      let k = Math.ceil((Math.max(e + 40, this.drumNext) - gr.downbeatEpoch) / step);
+      for (; gr.downbeatEpoch + k * step < horizon; k++) {
+        const at = gr.downbeatEpoch + k * step, t = this.epochToCtx(at), i = ((k % 16) + 16) % 16;
+        if (t < g.ctx.currentTime + 0.01) continue;
+        for (const kind of Object.keys(PAT)) if (PAT[kind].includes(i)) this.hit(kind, t, kind === 'hat' && i % 4 !== 2 ? 0.6 : 1);
+        this.drumNext = at + step * 0.5;
+      }
+    },
+
     // -------- transition automation
     automate(c) {
       const g = this.g;
@@ -378,8 +573,17 @@
       const [lo, mid, hi] = g.eqAuto.map((x) => x.gain);
       const swap = t0 + T / 2;
       const s = c.style, dir = c.dir;
+      if (s === 'mashup' && dir === 'out') { this.premute = false; return; } // the playing song stays
       if (dir === 'in') {
-        if (s === 'blend') {
+        if (s === 'mashup') {
+          at(g.dry.gain, t0 - 0.002, 0); curve(g.dry.gain, t0, 4 * P, true);
+        } else if (s === 'drop') { // its build-up plays under the old song, without bass; the bass hits on the drop
+          const tD = t0 + T;
+          at(g.dry.gain, t0 - 0.002, 0); curve(g.dry.gain, t0, T * 0.5, true);
+          at(lo, t0, 0); at(lo, tD - 0.012, 0); lin(lo, tD, 1);
+          at(mid, t0, 0.7); lin(mid, tD - 0.02, 0.9); lin(mid, tD, 1);
+          at(hi, t0, 0.5); lin(hi, tD - 0.02, 0.85); lin(hi, tD, 1);
+        } else if (s === 'blend') {
           at(g.dry.gain, t0 - 0.002, 0); curve(g.dry.gain, t0, T / 2, true);
           at(lo, t0, 0); at(lo, swap - 0.015, 0); lin(lo, swap, 1);
           at(mid, t0, 0.65); lin(mid, swap, 1);
@@ -399,7 +603,13 @@
           at(g.dry.gain, t0 - 0.002, 0); curve(g.dry.gain, t0, T, true);
         }
       } else {
-        if (s === 'blend') {
+        if (s === 'drop') { // old song builds up (riser, rolls, rising filter) and leaves exactly on the new drop
+          const tD = t0 + T, bb = Math.min(8, c.beats);
+          at(hi, t0, 1); lin(hi, tD - bb * P, 0.7);
+          at(g.dry.gain, tD - 0.012, 1); lin(g.dry.gain, tD, 0);
+          at(lo, tD - bb * P, 1); lin(lo, tD - 2 * P, 0.5); at(lo, tD - 0.012, 0.5); lin(lo, tD, 0);
+          this.build(bb, { dropEpoch: c.startEpoch + c.beats * c.beatMs, keepBass: true, impact: true });
+        } else if (s === 'blend') {
           at(lo, swap - 0.015, 1); lin(lo, swap, 0);
           at(hi, swap, 1); lin(hi, t0 + T * 0.9, 0.3);
           at(mid, swap, 1); lin(mid, t0 + T, 0.6);
@@ -436,6 +646,7 @@
 
     automateLite(c) {
       const el = this.el; if (!el) return;
+      if (c.style === 'mashup' && c.dir === 'out') return;
       clearInterval(this.liteTimer);
       const base = this.liteBaseVol != null ? this.liteBaseVol : el.volume;
       this.liteBaseVol = base;
@@ -455,6 +666,7 @@
     resetAuto(keepTails) {
       const g = this.g;
       clearInterval(this.liteTimer); clearTimeout(this.brakeTimer); clearTimeout(this.fadePauseTimer);
+      this.cancelBuild(true);
       if (g) {
         const t = g.ctx.currentTime;
         const neutral = [[g.dry.gain, 1], [g.eqAuto[0].gain, 1], [g.eqAuto[1].gain, 1], [g.eqAuto[2].gain, 1], [g.aLP.frequency, 20000], [g.aHP.frequency, 10], [g.send.gain, 0], [g.verbSend.gain, 0]];
@@ -470,6 +682,8 @@
     cancelled(gen) { return gen !== this.gen; },
     async scan() {
       const el = this.el, gen = this.gen;
+      clearTimeout(this.fadePauseTimer);
+      if (off()) return { ok: false, reason: 'off', mixIn: el ? el.currentTime : 0 };
       if (el && !this.g) { this.premute = true; await this.attach(el); }
       if (!el || !this.g || !this.an) return { ok: false, reason: this.mode === 'lite' ? 'This site does not let extensions hear its audio' : 'no audio', mixIn: el ? el.currentTime : 0 };
       this.scanning = true;
@@ -513,6 +727,77 @@
       }
     },
 
+    // prepare a queued track: beat + key (scan) and then the whole song at 8x, muted, for intro/drops/outro
+    async prep() {
+      const el = this.el, gen = this.gen;
+      if (off()) return { ok: false, reason: 'off' };
+      if (!el) return { ok: false, reason: 'no track' };
+      if (!el.paused) return { ok: false, reason: 'playing' };
+      const q = await this.scan();
+      if (this.cancelled(gen) || !q.ok || !q.gridMedia) return { ...q, structure: null };
+      const dur = el.duration;
+      if (!isFinite(dur) || dur < 60 || dur > 1500) return { ...q, structure: null };
+      let structure = null;
+      this.scanning = true; this.prepPct = 0; this.report(true);
+      try {
+        this.setDry(0, 0); this.premute = true;
+        await seekTo(el, 0);
+        if (this.cancelled(gen)) return { ...q, structure: null };
+        this.speed = 8; this.setRate(8); el.preservesPitch = false; this.an.reset(); this.sOff = []; this.structRec = [];
+        try { await el.play(); } catch { return { ...q, structure: null }; }
+        const t0 = now(), limit = (dur / 8) * 1000 * 3 + 15000;
+        // timers are slowed down in hidden tabs; media 'timeupdate' events are not
+        const tick = () => new Promise((r) => { const f = () => { el.removeEventListener('timeupdate', f); clearTimeout(to); r(); }; const to = setTimeout(f, 250); el.addEventListener('timeupdate', f); });
+        while (el.currentTime < dur - 3 && !el.ended && now() - t0 < limit) {
+          await tick();
+          if (this.cancelled(gen)) break;
+          this.prepPct = el.currentTime / dur;
+          if (now() - (this.lastPrepReport || 0) > 1000) { this.lastPrepReport = now(); this.report(true); }
+          if (el.paused && !el.ended) await el.play().catch(() => {});
+        }
+        el.pause();
+        if (!this.cancelled(gen)) structure = DSP.analyzeStructure(this.structRec, { downbeat: q.gridMedia.downbeat, period: q.gridMedia.period }, dur);
+        this.structRec = null;
+        // intros are often just drums: read the key again where the full song plays (the first drop)
+        const full = structure && structure.drops.length ? structure.drops[0].t : null;
+        if (full != null && !this.cancelled(gen)) {
+          this.speed = 1; this.setRate(1);
+          const w = await this.scanWindow(full + 0.5, 7, gen);
+          if (w && !this.cancelled(gen)) {
+            const k = DSP.estimateKey(w.chroma, w.bass); if (k) q.key = pickKey(k);
+            // this window's beat grid is exact around the drop: put every drop on it, and use its tempo
+            const T = w.tempo;
+            const P = T && T.periodMedia, snap = (t) => T.downbeatMedia + Math.round((t - T.downbeatMedia) / P) * P;
+            // trust it only when it agrees with the whole-song read (a short window can get the beat phase wrong)
+            const agrees = T && T.confidence > 0.4 && Math.abs(P / q.gridMedia.period - 1) < 0.03 && structure.drops.every((d) => Math.abs(snap(d.t) - d.t) < 0.3 * P);
+            if (agrees) {
+              for (const d of structure.drops) { d.t = Math.round(snap(d.t) * 1000) / 1000; if (d.buildStart != null) d.buildStart = Math.round(snap(d.buildStart) * 1000) / 1000; }
+              structure.period = P; q.bpm = T.bpm; q.gridMedia = { downbeat: structure.drops[0].t, period: P };
+            }
+          }
+        }
+      } finally {
+        // a cancel already put the element back (and a new mix may own it now): don't touch it then
+        if (!this.cancelled(gen)) { this.structRec = null; this.speed = 1; this.setRate(1); el.preservesPitch = true; this.scanning = false; this.prepPct = null; }
+      }
+      if (this.cancelled(gen)) return { ok: false, reason: 'cancelled' };
+      if (q.key) { this.key = DSP.makeKey(q.key.tonic, q.key.mode); this.keyFromScan = true; }
+      await seekTo(el, q.mixIn);
+      this.structure = structure;
+      this.report(true);
+      return { ...q, structure };
+    },
+    // seek to a cue and wait there, paused and muted (a prepared track needs no new scan)
+    async cue(mediaTime) {
+      const el = this.el; if (!el || off()) return { ok: false };
+      clearTimeout(this.fadePauseTimer);
+      if (!this.g) { this.premute = true; await this.attach(el); }
+      this.premute = true; this.setDry(0, 0);
+      if (!el.paused) el.pause();
+      await seekTo(el, mediaTime);
+      return { ok: true, at: el.currentTime };
+    },
+
     scanCancelled(el, start) {
       el.pause(); this.speed = 1; this.setRate(1); el.preservesPitch = true;
       try { el.currentTime = start; } catch { /* */ }
@@ -522,6 +807,8 @@
       const el = this.el;
       this.setDry(0, 0); this.premute = true;
       await seekTo(el, pos);
+      if (gen != null && this.cancelled(gen)) return null;
+      this.setDry(0, 0);
       this.speed = 2; this.setRate(2); el.preservesPitch = false;
       this.an.reset(); this.an.speed = 2; this.mediaMap = [];
       try { await el.play(); } catch (e) { return null; }
@@ -548,7 +835,9 @@
     // -------- start playing so that `mediaTime` is heard at `epoch`
     async startAt(c) {
       const el = this.el; if (!el) return;
+      if (off()) { send({ type: 'startFailed', reason: 'that tab is switched off or ignored' }); return; }
       const gen = this.gen;
+      clearTimeout(this.fadePauseTimer);
       this.role = 'in';
       if (isAd()) await waitNoAd(el, 120000);
       if (this.cancelled(gen)) return;
@@ -588,7 +877,8 @@
 
     onCommand(m) {
       switch (m.type) {
-        case 'id': myId = m.id; if (m.world) world = m.world; break;
+        case 'id': myId = m.id; if (m.world) world = m.world; this.ignored = !!m.ignored; knowWorld(); break;
+        case 'ignore': this.ignored = !!m.on; if (m.on) { this.clearFx(); this.roll(0); this.setVocal('off'); this.setDrums('off'); this.cancelBuild(); } this.report(true); break;
         case 'world': world = m.world; break;
         case 'role':
           clearTimeout(this.rolePending);
@@ -598,17 +888,28 @@
           break;
         case 'scan': this.scan().then((r) => send({ type: 'scanResult', reqId: m.reqId, ...r })).catch((e) => send({ type: 'scanResult', reqId: m.reqId, ok: false, reason: String(e) })); break;
         case 'startAt': this.startAt(m); break;
+        case 'prep': this.prep().then((r) => send({ type: 'scanResult', reqId: m.reqId, ...r })).catch((e) => send({ type: 'scanResult', reqId: m.reqId, ok: false, reason: String(e) })); break;
+        case 'cancelPrep':
+          if (this.scanning && this.role !== 'in') {
+            this.gen++; const el = this.el;
+            this.structRec = null; this.scanning = false; this.prepPct = null; this.speed = 1;
+            if (el) { el.pause(); this.setRate(1); el.preservesPitch = true; }
+            toast('', -1); this.report(true);
+          }
+          break;
+        case 'neutral': this.neutral(); break;
+        case 'cue': this.cue(m.mediaTime).then((r) => send({ type: 'scanResult', reqId: m.reqId, ...r })); break;
         case 'automate': this.automate(m); break;
         case 'follow': this.follow = m.grid; if (m.reset) this.pllI = 0; break;
         case 'unfollow': this.follow = null; this.setRate(this.baseRate * (1 + this.pllI)); break;
         case 'finishOut':
-          this.gen++;
+          this.gen++; this.clearPerf();
           if (this.el) this.el.pause();
           setTimeout(() => { this.resetAuto(); this.setShift(0); this.setRate(1); this.setTrim(0); this.role = 'idle'; this.follow = null; this.report(true); }, 80);
           break;
         case 'abortIn': {
-          this.gen++; this.follow = null; this.role = 'idle';
-          const el = this.el;
+          this.gen++; this.follow = null; this.role = 'idle'; toast('', -1);
+          const el = this.el; this.clearPerf();
           if (m.fade && el && !el.paused) { this.fadeOutPause(0.8); break; }
           this.resetAuto(); this.setShift(0);
           if (el && !el.paused) el.pause();
@@ -616,6 +917,7 @@
           break;
         }
         case 'settle': this.settle(); break;
+        case 'settleOut': this.gen++; this.role = 'idle'; this.follow = null; this.settle(); this.report(true); break;
         case 'fadeOutPause': this.gen++; this.role = 'idle'; this.follow = null; this.fadeOutPause(m.sec || 1); break;
         case 'resetAuto': this.resetAuto(); break;
         case 'glide': this.glide(m.rate, m.seconds); break;
@@ -632,6 +934,18 @@
           if (m.action === 'pause') this.el.pause();
           if (m.action === 'seek') this.el.currentTime = clamp(m.time, 0, this.el.duration || 0);
           break;
+        case 'fx': this.setFx(m.name, m.on); break;
+        case 'clearFx': this.clearFx(); this.roll(0); this.setVocal('off'); break;
+        case 'roll': this.roll(m.beats); break;
+        case 'scratch': this.scratch(m.on); break;
+        case 'scratchMove': this.wk({ type: 'scratchMove', offset: m.offset }); break;
+        case 'scratchHold': if (m.on) { if (this.wk({ type: 'scratchStart', seconds: 3 })) this.scratching = true; } else this.scratch(false); break;
+        case 'vocal': if (m.at && this.g) { if (this.wk({ type: 'vocal', mode: m.mode, at: this.epochToCtx(m.at) })) this.vocal = m.mode; } else this.setVocal(m.mode); break;
+        case 'brake': this.brake(); break;
+        case 'build': { const d = this.build(m.beats || 8, m); if (m.reqId) send({ type: 'buildResult', reqId: m.reqId, dropEpoch: d }); break; }
+        case 'cancelBuild': this.cancelBuild(); break;
+        case 'drums': this.setDrums(m.pattern); break;
+        case 'hit': if (this.g) this.hit(m.kind, this.g.ctx.currentTime + 0.01, 1); break;
         case 'toast': toast(m.text, m.ms); break;
         case 'ping': this.report(true); break;
       }
@@ -657,7 +971,7 @@
 
     softMark() {
       const el = this.el; if (!el) return;
-      const on = this.mode === 'full' && world.softStop && world.softStop !== 'off' && !this.scanning && this.role !== 'in' && !world.mixing && !el.paused && !isAd();
+      const on = !off() && this.mode === 'full' && world.softStop && world.softStop !== 'off' && !this.scanning && this.role !== 'in' && !world.mixing && !el.paused && !isAd();
       const v = on ? (world.softStop === 'tape' ? '900' : '600') : '';
       if ((el.dataset.ralpSoft || '') !== v) { if (v) el.dataset.ralpSoft = v; else delete el.dataset.ralpSoft; }
     },
@@ -672,9 +986,9 @@
       const wave = this.waveAcc.splice(0).map((b) => b.map((x) => Math.round(x * 100) / 100));
       send({
         type: 'status', ...this.info(), playing: !el.paused && !el.ended, ended: el.ended, time: el.currentTime, rate: el.playbackRate, baseRate: this.baseRate,
-        semis: this.semis, mode: this.mode, canShift: !!(this.g && this.g.canShift), role: this.role, scanning: this.scanning, ad: isAd(), level,
+        semis: this.semis, mode: this.mode, ignored: !!this.ignored, shortForm: shortForm(), canShift: !!(this.g && this.g.canShift), role: this.role, scanning: this.scanning, ad: isAd(), level,
         grid, key: k && pickKey(k), heardKey: k && pickKey(DSP.transpose(k, this.semis)), loudDb: this.an ? this.an.loudnessDb() : null,
-        trimDb: this.trimDb, user: this.user, wave, phaseErrMs: this.follow ? this.lastPhaseErrMs : null, analysedSec: this.an ? this.an.seconds() : 0,
+        trimDb: this.trimDb, user: this.user, wave, fx: this.fx, vocal: this.vocal, drums: this.drumPattern, rolling: this.rolling, scratching: this.scratching, building: this.building ? this.building.dropEpoch : null, prepPct: this.prepPct, hasStructure: !!this.structure, phaseErrMs: this.follow ? this.lastPhaseErrMs : null, analysedSec: this.an ? this.an.seconds() : 0,
       });
     },
   };
@@ -705,12 +1019,18 @@
   // only audible, song-length media counts: muted autoplay clips, looping backgrounds and hover previews don't
   const audible = (el) => !el.muted && el.volume > 0.001 && !el.loop && !(isFinite(el.duration) && el.duration < 30);
   document.addEventListener('play', (e) => {
-    const el = e.target; if (!isMedia(el)) return;
-    if (el === deck.el || audible(el)) deck.onPlay(el);
+    const el = e.target; if (!isMedia(el) || shortForm()) return;
+    const go = () => {
+      if (off() && !deck.g) return; // never hook into the page while switched off
+      if (el === deck.el || audible(el)) deck.onPlay(el);
+    };
+    if (worldKnown) return go();
+    // just loaded: wait (briefly) to learn whether Ralp DJ is on and this tab isn't ignored
+    connect(); new Promise((r) => { worldWait = r; setTimeout(r, 1500); }).then(() => { if (worldKnown && !el.paused) go(); });
   }, true);
   // a muted clip the user unmutes becomes a real track
   document.addEventListener('volumechange', (e) => {
-    const el = e.target; if (!isMedia(el) || el === deck.el || el.paused || deck.scanning) return;
+    const el = e.target; if (!isMedia(el) || el === deck.el || el.paused || deck.scanning || off()) return;
     if (audible(el)) deck.onPlay(el);
   }, true);
   document.addEventListener('ralpdj:softpause', (e) => { if (e.target === deck.el) deck.softPause(); }, true);
@@ -723,6 +1043,7 @@
     }
     if (type === 'emptied' || type === 'loadedmetadata') {
       if (deck.an) deck.an.reset(); deck.tempo = null; deck.key = null; deck.keyFromScan = false;
+      if (type === 'emptied' && !deck.scanning) deck.structure = null;
       // a new song in this element: the key shift, tempo match and loudness trim belonged to the old one
       if (type === 'loadedmetadata' && deck.role !== 'in' && !isAd()) {
         if (deck.semis) deck.setShift(0);
@@ -745,6 +1066,7 @@
   let toastEl = null, toastTimer = null;
   function toast(text, ms = 3500) {
     if (window !== window.top) return;
+    if (ms < 0 && !toastEl) return;
     if (!toastEl) {
       const host = document.createElement('div');
       host.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;pointer-events:none';
@@ -757,5 +1079,6 @@
     toastEl.classList.add('on');
     clearTimeout(toastTimer);
     if (ms > 0) toastTimer = setTimeout(() => toastEl.classList.remove('on'), ms);
+    if (ms < 0) toastEl.classList.remove('on');
   }
 })();

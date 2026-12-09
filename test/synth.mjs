@@ -2,7 +2,9 @@
 //   node test/synth.mjs out.wav <bpm> <tonic 0-11> <maj|min> [seconds] [introSilenceSec]
 import fs from 'node:fs';
 
-export function synth({ bpm, tonic, mode, seconds = 60, sr = 44100, intro = 0, seed = 1 }) {
+// sections (optional): [{ beats, kick, bass, chords, build }] -> song with an intro, build-ups and drops
+export function synth({ bpm, tonic, mode, seconds = 60, sr = 44100, intro = 0, seed = 1, sections = null }) {
+  if (sections) seconds = intro + sections.reduce((a, x) => a + x.beats, 0) * 60 / bpm + 1;
   const n = Math.round(seconds * sr), L = new Float32Array(n), R = new Float32Array(n);
   let s = seed; const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;
   const beat = 60 / bpm;
@@ -14,8 +16,15 @@ export function synth({ bpm, tonic, mode, seconds = 60, sr = 44100, intro = 0, s
   const add = (buf, i, v) => { if (i >= 0 && i < n) buf[i] += v; };
   const i0 = Math.round(intro * sr);
   const beats = Math.floor((seconds - intro) / beat);
+  const secAt = (b) => { if (!sections) return { kick: 1, bass: 1, chords: 1, build: 0 }; let k = b; for (const x of sections) { if (k < x.beats) return { ...x, pos: k }; k -= x.beats; } return { kick: 0, bass: 0, chords: 0, build: 0 }; };
   for (let b = 0; b < beats; b++) {
-    const t0 = i0 + Math.round(b * beat * sr);
+    const t0 = i0 + Math.round(b * beat * sr), S = secAt(b);
+    if (S.build) { // snare roll that speeds up + rising noise: a build-up
+      const frac = S.pos / S.beats, hits = frac < 0.5 ? 1 : frac < 0.75 ? 2 : 4;
+      for (let h = 0; h < hits; h++) { const st = t0 + Math.round(h * beat / hits * sr); for (let i = 0; i < sr * 0.1; i++) { const t = i / sr; const v = rnd() * Math.exp(-t * 30) * 0.25 * (0.4 + frac); add(L, st + i, v); add(R, st + i, v); } }
+      for (let i = 0; i < beat * sr; i++) { const v = rnd() * 0.04 * (frac + i / (beat * sr) / S.beats); add(L, t0 + i, v); add(R, t0 + i, v); }
+    }
+    if (!S.kick) continue;
     // kick
     for (let i = 0; i < sr * 0.25; i++) { const t = i / sr; const f = 50 + 90 * Math.exp(-t * 30); const v = Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 9) * 0.9; add(L, t0 + i, v); add(R, t0 + i, v); }
     // snare on 2 and 4
@@ -26,14 +35,14 @@ export function synth({ bpm, tonic, mode, seconds = 60, sr = 44100, intro = 0, s
   // harmony: one chord per bar
   const bars = Math.floor(beats / 4);
   for (let bar = 0; bar < bars; bar++) {
-    const [deg, q] = prog[bar % 4];
+    const [deg, q] = prog[bar % 4], S = secAt(bar * 4);
     const root = 48 + ((tonic + deg) % 12);
     const notes = [root, root + (q === 'maj' ? 4 : 3), root + 7, root + 12];
     const start = i0 + Math.round(bar * 4 * beat * sr), len = Math.round(4 * beat * sr);
-    for (const m of notes) { const f = midiHz(m); for (let i = 0; i < len; i++) { const t = i / sr; const env = Math.min(1, t * 8) * Math.min(1, (len - i) / sr * 8); const v = (Math.sin(2 * Math.PI * f * t) + 0.3 * Math.sin(4 * Math.PI * f * t)) * 0.05 * env; add(L, start + i, v); add(R, start + i, v); } }
+    if (S.chords) for (const m of notes) { const f = midiHz(m); for (let i = 0; i < len; i++) { const t = i / sr; const env = Math.min(1, t * 8) * Math.min(1, (len - i) / sr * 8); const v = (Math.sin(2 * Math.PI * f * t) + 0.3 * Math.sin(4 * Math.PI * f * t)) * 0.05 * env; add(L, start + i, v); add(R, start + i, v); } }
     // bass on each beat
     const bf = midiHz(36 + ((tonic + deg) % 12));
-    for (let k = 0; k < 4; k++) { const bs = start + Math.round(k * beat * sr); for (let i = 0; i < beat * sr * 0.9; i++) { const t = i / sr; const v = Math.sin(2 * Math.PI * bf * t) * Math.exp(-t * 3) * 0.22; add(L, bs + i, v); add(R, bs + i, v); } }
+    if (S.bass) for (let k = 0; k < 4; k++) { const bs = start + Math.round(k * beat * sr); for (let i = 0; i < beat * sr * 0.9; i++) { const t = i / sr; const v = Math.sin(2 * Math.PI * bf * t) * Math.exp(-t * 3) * 0.22; add(L, bs + i, v); add(R, bs + i, v); } }
   }
   let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
   const g = 0.8 / peak; for (let i = 0; i < n; i++) { L[i] *= g; R[i] *= g; }

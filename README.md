@@ -4,13 +4,15 @@
 
 # Ralp DJ
 
-**An auto-DJ for your browser tabs.** Play a song in one tab, start another in a new tab, and Ralp DJ mixes into it like a real DJ: **beat-matched, key-matched, on the downbeat, with an EQ bass-swap blend.**
+**An auto-DJ for your browser tabs.** Play a song in one tab, start another in a new tab, and Ralp DJ mixes into it like a real DJ: **beat-matched, key-matched, on the phrase, landing the next song's drop on the beat.** Mash two songs up, roll, scratch, build a drop, add a drum machine.
 
 [![MIT License](https://img.shields.io/badge/license-MIT-a855f7)](LICENSE)
 ![Chrome MV3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)
 ![No build step](https://img.shields.io/badge/build-none-22c55e)
 ![Zero runtime deps](https://img.shields.io/badge/runtime%20deps-0-22c55e)
 ![Web Audio](https://img.shields.io/badge/DSP-Web%20Audio%20%2B%20AudioWorklet-ec4899)
+
+<img src="docs/console.png" alt="The Ralp DJ console: two decks with red-ringed knobs, a round scope showing BPM and key, MIX and MASHUP buttons, transition styles, crossfader, an FX engine with beat effects, loop rolls, scratch, build + drop, vocal cut and a drum machine" width="100%">
 
 <img src="docs/demo.gif" alt="Ralp DJ mixing two tabs: reads 124 BPM in 8A, fast-scans the new tab, slows it 2.4% to match, blends 8A into 8B (relative major/minor) beat-locked within a few milliseconds, then pauses the old tab" width="100%">
 
@@ -37,10 +39,16 @@ Ralp DJ puts a DJ between your tabs. No uploads, no accounts, no servers: all th
 - ⏯️ **No dead stops.** Pausing the live song fades it out or tape-stops it, and resuming brings it back in smoothly.
 - 📃 **Smooth playlists.** When a song changes inside one tab (YouTube autoplay, playlists, SoundCloud), the ending echoes or washes out and the next song fades in.
 - 🔊 **Loudness matching** (±6 dB).
-- ⏭️ **Auto next.** When a song nears its end, it mixes into the tab you cued.
-- 🕹️ **A full DJ console** in the side panel: two decks with waveforms and beat grids, 3-band kill EQ, filter, channel faders, crossfader, tempo fader, SYNC, nudge, key ♭/♯ and seek.
+- 💥 **Drop swap.** Songs in *Up next* are read ahead (muted, at 8× speed) to find the intro, build-ups, drops, breakdowns and outro. The new song's build-up rides under the old one, the old song builds (riser, rolls, rising filter) and leaves exactly as the new drop hits. Measured: the drop lands within about 25 ms.
+- 📐 **Phrase-aware.** Transitions start on 8-bar phrase lines, and auto-next mixes out where the song's outro starts.
+- 🧠 **Smart next.** Picks the next tab by key compatibility and tempo, like a DJ choosing the next record.
+- 🎤 **Mashup mode.** Both songs play together, beat- and key-locked: the new song's vocals over the playing song's beat (or the other way round). Then go *into the new song* or *back*, on the phrase.
+- 🎛️ **FX engine.** Beat-synced echo, reverb, flanger, phaser and gate; loop rolls (1/4 to 2 beats) and scratching that slip like a CDJ (the song keeps running underneath); build + drop; brake; impact; vocal cut / vocals only; a drum machine (4/4, hats, claps, break, trap) locked to the beat grid.
+- ⏭️ **Auto next.** When a song nears its end, it mixes into the next tab.
+- ⏻ **On/off and ignore.** One button turns Ralp DJ off so every tab plays normally (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>), and ⊘ makes it ignore a single tab. YouTube Shorts, TikTok and Instagram Reels are always left alone.
+- 🕹️ **A full DJ console** in the side panel: two decks with scrolling waveforms, a whole-song overview with drops marked, 3-band kill EQ, filter, channel faders with meters, crossfader, tempo fader, SYNC, nudge, key ♭/♯, a round mix scope and a VU meter.
 - 📺 **Ad-aware on YouTube.** Ads in the incoming tab are waited out silently.
-- ⌨️ **Shortcuts:** <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> mixes now, <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> toggles auto-mix.
+- ⌨️ **Shortcuts:** <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> mixes now, <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> toggles auto-mix, <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> switches Ralp DJ on/off.
 
 Works on **YouTube, YouTube Music, SoundCloud, Bandcamp, Mixcloud** and most sites that play audio through a normal `<video>` or `<audio>` element.
 
@@ -81,6 +89,8 @@ Other ways to mix:
 | **Beat lock** | A phase-locked loop nudges the new deck's rate to follow the other deck's beat grid. Typical lock: under 10–15 ms. |
 | **Transition** | Sample-accurate Web Audio automation. EQ blend: B comes in with its bass killed, the basses swap on the halfway downbeat, and A fades out. Auto picks EQ blend when in sync and in key, filter sweep to hide a key clash, echo out on the beat when tempos are too far apart, and reverb wash when there's no steady beat. Then A is paused. |
 | **Level** | The new track's loudness is matched to the playing one (±6 dB). |
+| **Read ahead** | While a song plays, the next tab is played muted at 8× (pitch unlocked, band edges scaled by 8). Bass and mid energy per beat give a "what changes here" score over 16/8/4/2-beat windows, the way DJ software finds cue points: a drop is a big rise where the bass comes back after a build. Each drop is pinned to the beat where the bass actually enters, then to an exact beat grid read at 2× around it. The key is read again there, since intros are often just drums. Results are remembered per song. |
+| **Drop swap** | Picked by *Auto* when the new song has a drop and the tempos match. The new song starts 16 or 32 beats before its drop, so its build-up plays under the old song with its bass cut; the drop lands on the old song's phrase line, where the old song leaves. |
 
 **Architecture:**
 - `src/deck.js` (content script) turns every media element into a deck. It holds the Web Audio graph and analyser, plus an AudioWorklet pitch shifter (`src/worklet.js`).
@@ -96,7 +106,9 @@ Other ways to mix:
 | Setup | Load an extension | Install an app, build a library |
 | Mixing | Automatic: beat- and key-matched | Manual or Auto DJ |
 | Price | Free, MIT | Free (Mixxx) to paid |
-| Cue points, stems, controllers | Not yet | Yes |
+| Drops, phrases, cue points | Found automatically (read ahead) | Analysed per track |
+| Stems | Centre-channel vocal cut / isolate (real time) | Neural stems |
+| Controllers | Not yet | Yes |
 
 ## FAQ
 
@@ -113,6 +125,9 @@ Other ways to mix:
 - A key shift stays on for the rest of that song. ±2 semitones can sound slightly phasey on vocals. Turn *Key match* off if you prefer.
 - A tab Chrome never showed can't start playing in the background. Open it once, pause it, and it's ready in *Up next*.
 - YouTube ads in the incoming tab delay the mix until they end. It never clicks *Skip* for you.
+- **Stems:** vocal cut and vocals-only use the stereo centre (lead vocals usually sit there). It's instant and runs anywhere, but it isn't neural stem separation. No open, permissively licensed model can separate stems live in a browser yet, and tab audio can't be decoded ahead of time like a file.
+- Reading ahead plays the queued tab muted at 8× for a few seconds to a minute. Turn it off in Settings if you'd rather not.
+- Scratching works on the last few seconds the deck heard (like slip mode on a CDJ), not on the whole song.
 
 ## Development
 
@@ -134,9 +149,11 @@ npm run demo
 - `npm test` runs the DSP checks on synthetic songs with known answers.
 - `npm run e2e` runs real Chrome (muted) with two tabs and prints the measured beat alignment.
 - `npm run fx` checks soft stops, tape stops, same-tab song changes, and wash and tape-stop transitions.
+- `npm run pro` checks read-ahead (drops, key, tempo), drop-swap timing, mashup in/out, every effect pad, ignored tabs, the on/off switch and YouTube Shorts.
+- `npm run shot` saves a screenshot of the console with two songs loaded.
 - `npm run demo` records the console during a mix.
 
-Pull requests are welcome! Good first areas: key detection, more transition styles, cue points, a Firefox port.
+Pull requests are welcome! Good first areas: key detection, neural stems on WebGPU, MIDI controllers, a Firefox port.
 
 ## Thanks
 

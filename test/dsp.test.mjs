@@ -48,5 +48,28 @@ for (const c of cases) {
   ok(Math.abs(t.bpm - 122) < 0.3, `2x scan: ${t.bpm.toFixed(2)} BPM (want 122)`);
   ok(k.camelot === D.makeKey(4, 'min').camelot, `2x scan key: ${k.name} (want E minor)`);
 }
+// song structure: intro, build-ups, drops, breakdown, outro on a song with known sections (also with a grid a beat off)
+{
+  const secs = [{ beats: 32, kick: 1 }, { beats: 16, build: 1 }, { beats: 64, kick: 1, bass: 1, chords: 1 }, { beats: 32, chords: 1 }, { beats: 16, build: 1, chords: 1 }, { beats: 64, kick: 1, bass: 1, chords: 1 }, { beats: 32, kick: 1 }];
+  const bpm = 126, P = 60 / bpm, song = synth({ bpm, tonic: 5, mode: 'min', sections: secs, intro: 0.4, seed: 9 });
+  const N = 2048, fft = D.makeFFT(N), mag = new Float64Array(N / 2), fr = new Float64Array(N), sr = song.sr, samples = [];
+  for (let s = 0; s + N < song.L.length; s += 1024) { for (let i = 0; i < N; i++) fr[i] = (song.L[s + i] + song.R[s + i]) * 0.5 * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); fft(fr, mag); let b = 0, m = 0; for (let k = 1; k < N / 2; k++) { const f = k * sr / N, p = mag[k] ** 2; if (f >= 30 && f < 150) b += p; else if (f >= 150 && f < 2500) m += p; } samples.push({ t: (s + N / 2) / sr, bass: b, mid: m }); }
+  const beat = (t) => Math.round((t - 0.4) / P);
+  for (const off of [0, 1, -1]) {
+    const st = D.analyzeStructure(samples, { downbeat: 0.4 + 12 * P + off * P, period: P }, song.L.length / sr);
+    const drops = st.drops.map((d) => beat(d.t)).join(',');
+    ok(drops === '48,160', `structure (grid ${off ? (off > 0 ? 'a beat late' : 'a beat early') : 'right'}): drops at beats ${drops} (want 48,160)`);
+    if (!off) {
+      ok(st.drops.map((d) => beat(d.buildStart)).join(',') === '32,144', `structure: build-ups at ${st.drops.map((d) => beat(d.buildStart)).join(',')} (want 32,144)`);
+      ok(beat(st.introEnd) === 48 && beat(st.outroStart) === 224, `structure: intro ends ${beat(st.introEnd)}, outro starts ${beat(st.outroStart)} (want 48, 224)`);
+      ok(st.breakdowns.length === 1 && beat(st.breakdowns[0].start) === 112, `structure: breakdown from ${st.breakdowns.map((b) => beat(b.start) + '-' + beat(b.end)).join(' ')} (want 112-160)`);
+    }
+  }
+  // a song with no structure (one steady loop) has no drops
+  const flat = synth({ bpm: 120, tonic: 0, mode: 'maj', seconds: 70 }), fs2 = [];
+  for (let s = 0; s + N < flat.L.length; s += 1024) { for (let i = 0; i < N; i++) fr[i] = flat.L[s + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); fft(fr, mag); let b = 0, m = 0; for (let k = 1; k < N / 2; k++) { const f = k * sr / N, p = mag[k] ** 2; if (f >= 30 && f < 150) b += p; else if (f >= 150 && f < 2500) m += p; } fs2.push({ t: (s + N / 2) / sr, bass: b, mid: m }); }
+  const st2 = D.analyzeStructure(fs2, { downbeat: 0, period: 0.5 }, 70);
+  ok(st2 && st2.drops.length === 0, `structure: steady loop has no drops (${st2 && st2.drops.length})`);
+}
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);
